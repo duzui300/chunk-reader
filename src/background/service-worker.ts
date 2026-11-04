@@ -1,0 +1,101 @@
+import {
+  fetchChatCompletion,
+  parseChatCompletionRequest,
+  type CompletionResponse
+} from '../chunker/engines/openai-transport';
+import { toErrorMessage } from '../chunker/utils/text';
+import { getSettings } from '../utils/storage';
+
+const MESSAGE_TOGGLE = 'chunk-reader:toggle';
+const MESSAGE_STATE = 'chunk-reader:state';
+const MESSAGE_COMPLETION = 'chunk-reader:completion';
+const COMMAND_TOGGLE = 'toggle-chunk-reading';
+const BADGE_COLOR = '#7c6cf0';
+
+chrome.runtime.onInstalled.addListener(() => {
+  void syncBadge();
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void syncBadge();
+});
+
+// Keep the global badge accurate even when the active tab cannot host a
+// content script (for example chrome://extensions), where the per-tab state
+// message never arrives.
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName === 'local' && changes.settings) {
+    void syncBadge();
+  }
+});
+
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== COMMAND_TOGGLE) return;
+
+  chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
+    const tab = tabs[0];
+    if (!tab?.id) return;
+
+    chrome.tabs.sendMessage(tab.id, { type: MESSAGE_TOGGLE }, () => {
+      // Pages such as chrome:// do not host content scripts; ignore.
+      void chrome.runtime.lastError;
+    });
+  });
+});
+
+chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+  if (!message || typeof message !== 'object') return;
+
+  const record = message as Record<string, unknown>;
+
+  if (record.type === MESSAGE_STATE) {
+    updateBadge(sender.tab?.id, record.enabled === true);
+    return;
+  }
+
+  if (record.type === MESSAGE_COMPLETION) {
+    void handleCompletion(record.request).then((response) => {
+      sendResponse(response);
+    });
+    return true;
+  }
+});
+
+async function handleCompletion(request: unknown): Promise<CompletionResponse> {
+  const parsed = parseChatCompletionRequest(request);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid completion request' };
+  }
+
+  try {
+    const content = await fetchChatCompletion(parsed);
+    return { ok: true, content };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
+
+function updateBadge(tabId: number | undefined, enabled: boolean): void {
+  const details: chrome.action.BadgeTextDetails = { text: enabled ? 'ON' : '' };
+  if (typeof tabId === 'number') details.tabId = tabId;
+  chrome.action.setBadgeText(details, () => {
+    void chrome.runtime.lastError;
+  });
+
+  if (!enabled) return;
+
+  const colorDetails: chrome.action.BadgeBackgroundColorDetails = { color: BADGE_COLOR };
+  if (typeof tabId === 'number') colorDetails.tabId = tabId;
+  chrome.action.setBadgeBackgroundColor(colorDetails, () => {
+    void chrome.runtime.lastError;
+  });
+}
+
+async function syncBadge(): Promise<void> {
+  try {
+    const settings = await getSettings();
+    updateBadge(undefined, settings.enabled);
+  } catch (error) {
+    console.warn('[Chunk Reader] Failed to sync badge:', toErrorMessage(error));
+  }
+}

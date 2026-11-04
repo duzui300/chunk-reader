@@ -1,0 +1,456 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IChunkerEngine } from '../src/chunker/base';
+import { LocalRuleChunker } from '../src/chunker/engines/local-rule-chunker';
+import { OpenAICompatibleChunker } from '../src/chunker/engines/openai-compatible-chunker';
+import {
+  buildChatCompletionsUrl,
+  parseChatCompletionRequest
+} from '../src/chunker/engines/openai-transport';
+import { SpacyChunker } from '../src/chunker/engines/spacy-chunker';
+import { ChunkerRegistry } from '../src/chunker/registry';
+import {
+  DEFAULT_SETTINGS,
+  type ChunkOptions,
+  type OpenAIConfig,
+  type TextChunk
+} from '../src/chunker/types';
+import { hashString, LRUCache } from '../src/chunker/utils/lru-cache';
+import { countWords } from '../src/chunker/utils/text';
+import { Pacer } from '../src/content/pacer';
+import { normalizeSettings } from '../src/utils/storage';
+
+const SAMPLE =
+  'The ambitious young scientist has been carefully examining the samples, and although it was late, he continued working.';
+
+const GRANULARITIES = ['short', 'standard', 'long'] as const;
+const MAX_WORDS = { short: 4, standard: 7, long: 12 } as const;
+
+function expectValidChunks(source: string, chunks: TextChunk[]): void {
+  expect(chunks.length).toBeGreaterThan(0);
+
+  for (const chunk of chunks) {
+    expect(chunk.startOffset).toBeGreaterThanOrEqual(0);
+    expect(chunk.endOffset).toBeGreaterThan(chunk.startOffset);
+    expect(chunk.endOffset).toBeLessThanOrEqual(source.length);
+    expect(chunk.text).toBe(source.slice(chunk.startOffset, chunk.endOffset));
+    expect(chunk.wordCount).toBe(countWords(chunk.text));
+    expect(chunk.wordCount).toBeGreaterThan(0);
+  }
+
+  for (let index = 1; index < chunks.length; index += 1) {
+    expect(chunks[index].startOffset).toBeGreaterThanOrEqual(chunks[index - 1].endOffset);
+  }
+}
+
+class FailingEngine implements IChunkerEngine {
+  readonly id: string;
+  readonly name = 'Failing engine';
+  readonly description = 'Always throws for fallback tests.';
+
+  constructor(id: string) {
+    this.id = id;
+  }
+
+  async chunk(_text: string, _options: ChunkOptions): Promise<TextChunk[]> {
+    throw new Error('network down');
+  }
+}
+
+function completionResponse(content: string, status = 200): Response {
+  return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+describe('LocalRuleChunker', () => {
+  const engine = new LocalRuleChunker();
+
+  it('produces valid, ordered, non-overlapping chunks for every granularity', async () => {
+    for (const granularity of GRANULARITIES) {
+      const chunks = await engine.chunk(SAMPLE, { granularity });
+      expectValidChunks(SAMPLE, chunks);
+    }
+  });
+
+  it('respects the maximum word count for each granularity', async () => {
+    for (const granularity of GRANULARITIES) {
+      const chunks = await engine.chunk(SAMPLE, { granularity });
+      for (const chunk of chunks) {
+        expect(chunk.wordCount).toBeLessThanOrEqual(MAX_WORDS[granularity]);
+      }
+    }
+  });
+
+  it('covers every word of the source text in standard mode', async () => {
+    const chunks = await engine.chunk(SAMPLE, { granularity: 'standard' });
+    const coveredWords = chunks.reduce((total, chunk) => total + chunk.wordCount, 0);
+    expect(coveredWords).toBe(countWords(SAMPLE));
+  });
+
+  it('groups syntactic phrases and scales with granularity', async () => {
+    const short = await engine.chunk(SAMPLE, { granularity: 'short' });
+    const standard = await engine.chunk(SAMPLE, { granularity: 'standard' });
+    const long = await engine.chunk(SAMPLE, { granularity: 'long' });
+
+    expect(standard.some((chunk) => /has been carefully examining/.test(chunk.text))).toBe(true);
+    expect(long.some((chunk) => chunk.wordCount >= 7)).toBe(true);
+    expect(short.length).toBeGreaterThan(standard.length);
+    expect(standard.length).toBeGreaterThan(long.length);
+  });
+
+  it('keeps noun phrases and predicate phrases intact', async () => {
+    const chunks = await engine.chunk('The quick brown fox jumps over the lazy dog.', {
+      granularity: 'standard'
+    });
+    expect(chunks.map((chunk) => chunk.text)).toEqual([
+      'The quick brown fox',
+      'jumps over the lazy dog.'
+    ]);
+  });
+
+  it('returns an empty array for empty or punctuation-only input', async () => {
+    await expect(engine.chunk('', { granularity: 'standard' })).resolves.toEqual([]);
+    await expect(engine.chunk('   \n\t ', { granularity: 'standard' })).resolves.toEqual([]);
+    await expect(engine.chunk('... !!! ???', { granularity: 'standard' })).resolves.toEqual([]);
+  });
+
+  it('handles contractions, numbers, abbreviations, and dashes safely', async () => {
+    const tricky =
+      "Don't stop! It costs $5.50 in the U.S., and well-known experts—like Dr. Smith—agree; however, results vary.";
+    const chunks = await engine.chunk(tricky, { granularity: 'short' });
+    expectValidChunks(tricky, chunks);
+    for (const chunk of chunks) {
+      expect(chunk.wordCount).toBeLessThanOrEqual(MAX_WORDS.short);
+    }
+  });
+});
+
+describe('OpenAICompatibleChunker', () => {
+  const config: OpenAIConfig = {
+    baseUrl: 'https://api.example.test/v1',
+    apiKey: 'secret-key',
+    model: 'test-model',
+    timeoutMs: 2000
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('maps AI chunks to source offsets and sends the expected request', async () => {
+    const payload = JSON.stringify({
+      chunks: [
+        'The ambitious young scientist',
+        'has been carefully examining the samples,',
+        'and although it was late,',
+        'he continued working.'
+      ]
+    });
+    const fetchMock = vi.fn().mockResolvedValue(completionResponse(payload));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const chunker = new OpenAICompatibleChunker(config);
+    const chunks = await chunker.chunk(SAMPLE, { granularity: 'standard' });
+
+    expectValidChunks(SAMPLE, chunks);
+    expect(chunks.map((chunk) => chunk.text)).toEqual([
+      'The ambitious young scientist',
+      'has been carefully examining the samples,',
+      'and although it was late,',
+      'he continued working.'
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('https://api.example.test/v1/chat/completions');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer secret-key');
+
+    const body = JSON.parse(init.body as string) as {
+      model: string;
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(body.model).toBe('test-model');
+    expect(body.messages[0].role).toBe('system');
+    expect(body.messages[1]).toEqual({ role: 'user', content: SAMPLE });
+    expect(body.messages[0].content).toContain('{"chunks"');
+  });
+
+  it('caches identical requests in memory', async () => {
+    const payload = JSON.stringify({
+      chunks: ['The ambitious young scientist', 'has been carefully examining the samples,', 'and although it was late,', 'he continued working.']
+    });
+    const fetchMock = vi.fn().mockResolvedValue(completionResponse(payload));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const chunker = new OpenAICompatibleChunker(config);
+    await chunker.chunk(SAMPLE, { granularity: 'standard' });
+    const second = await chunker.chunk(SAMPLE, { granularity: 'standard' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(second).toHaveLength(4);
+  });
+
+  it('accepts markdown-fenced JSON responses', async () => {
+    const fenced =
+      '```json\n' +
+      JSON.stringify({
+        chunks: ['The ambitious young scientist', 'has been carefully examining the samples,', 'and although it was late,', 'he continued working.']
+      }) +
+      '\n```';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completionResponse(fenced)));
+
+    const chunker = new OpenAICompatibleChunker(config);
+    const chunks = await chunker.chunk(SAMPLE, { granularity: 'standard' });
+    expectValidChunks(SAMPLE, chunks);
+  });
+
+  it('surfaces HTTP failures', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completionResponse('bad key', 401)));
+
+    const chunker = new OpenAICompatibleChunker(config);
+    await expect(chunker.chunk(SAMPLE, { granularity: 'standard' })).rejects.toThrow(/HTTP 401/);
+  });
+
+  it('rejects responses whose chunks do not align with the source', async () => {
+    const payload = JSON.stringify({ chunks: ['Completely unrelated text.', 'Still unrelated.'] });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completionResponse(payload)));
+
+    const chunker = new OpenAICompatibleChunker(config);
+    await expect(chunker.chunk(SAMPLE, { granularity: 'standard' })).rejects.toThrow(
+      /did not align/
+    );
+  });
+
+  it('reports connection test success and failure', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(completionResponse('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+    const chunker = new OpenAICompatibleChunker(config);
+
+    const success = await chunker.testConnection();
+    expect(success.ok).toBe(true);
+    expect(success.message).toContain('Connected');
+
+    fetchMock.mockRejectedValueOnce(new Error('connection refused'));
+    const failure = await chunker.testConnection();
+    expect(failure.ok).toBe(false);
+    expect(failure.message).toContain('connection refused');
+  });
+});
+
+describe('buildChatCompletionsUrl', () => {
+  it('normalizes common base URL shapes', () => {
+    expect(buildChatCompletionsUrl('https://api.openai.com/v1')).toBe(
+      'https://api.openai.com/v1/chat/completions'
+    );
+    expect(buildChatCompletionsUrl('https://api.deepseek.com/')).toBe(
+      'https://api.deepseek.com/v1/chat/completions'
+    );
+    expect(buildChatCompletionsUrl('http://localhost:11434')).toBe(
+      'http://localhost:11434/v1/chat/completions'
+    );
+    expect(buildChatCompletionsUrl('https://example.test/v1/chat/completions')).toBe(
+      'https://example.test/v1/chat/completions'
+    );
+  });
+
+  it('rejects invalid URLs and protocols', () => {
+    expect(() => buildChatCompletionsUrl('')).toThrow(/empty/);
+    expect(() => buildChatCompletionsUrl('not a url')).toThrow(/valid URL/);
+    expect(() => buildChatCompletionsUrl('ftp://example.test/v1')).toThrow(/http or https/);
+  });
+});
+
+describe('parseChatCompletionRequest', () => {
+  it('accepts a valid request and rejects malformed ones', () => {
+    const valid = parseChatCompletionRequest({
+      baseUrl: 'https://api.example.test/v1',
+      apiKey: 'k',
+      model: 'm',
+      messages: [{ role: 'user', content: 'hello' }],
+      timeoutMs: 5000
+    });
+    expect(valid).not.toBeNull();
+    expect(valid?.messages).toHaveLength(1);
+
+    expect(parseChatCompletionRequest(null)).toBeNull();
+    expect(parseChatCompletionRequest({ model: 'm', messages: [] })).toBeNull();
+    expect(
+      parseChatCompletionRequest({
+        baseUrl: 'https://api.example.test/v1',
+        model: 'm',
+        messages: [{ role: 'system', content: 'x' }, { role: 'tool', content: 'y' }]
+      })
+    ).toBeNull();
+  });
+});
+
+describe('normalizeSettings', () => {
+  it('fills defaults for missing values', () => {
+    const settings = normalizeSettings(undefined);
+    expect(settings).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it('clamps and validates persisted values', () => {
+    const settings = normalizeSettings({
+      engine: 'bogus',
+      granularity: 'bogus',
+      wpm: 5000,
+      themeColor: 'red',
+      openAIConfig: {
+        baseUrl: '  https://api.example.test/v1  ',
+        apiKey: 42,
+        model: '  test-model  ',
+        timeoutMs: 999999
+      }
+    });
+
+    expect(settings.engine).toBe(DEFAULT_SETTINGS.engine);
+    expect(settings.granularity).toBe(DEFAULT_SETTINGS.granularity);
+    expect(settings.wpm).toBe(800);
+    expect(settings.themeColor).toBe(DEFAULT_SETTINGS.themeColor);
+    expect(settings.openAIConfig.baseUrl).toBe('https://api.example.test/v1');
+    expect(settings.openAIConfig.apiKey).toBe('');
+    expect(settings.openAIConfig.model).toBe('test-model');
+    expect(settings.openAIConfig.timeoutMs).toBe(30000);
+  });
+});
+
+describe('ChunkerRegistry', () => {
+  const options: ChunkOptions = { granularity: 'standard' };
+
+  it('falls back to the local engine when the active AI engine fails', async () => {
+    const registry = new ChunkerRegistry();
+    registry.register(new LocalRuleChunker());
+    registry.register(new FailingEngine('openai-compatible'));
+    registry.setActiveEngine('openai-compatible');
+
+    const result = await registry.chunk(SAMPLE, options);
+
+    expect(result.engineId).toBe('local-rule');
+    expect(result.fallbackFrom).toBe('openai-compatible');
+    expect(result.error).toContain('network down');
+    expectValidChunks(SAMPLE, result.chunks);
+  });
+
+  it('falls back when the reserved spaCy engine is selected', async () => {
+    const registry = new ChunkerRegistry();
+    registry.register(new LocalRuleChunker());
+    registry.register(new SpacyChunker());
+    registry.setActiveEngine('spacy');
+
+    const result = await registry.chunk(SAMPLE, options);
+
+    expect(result.engineId).toBe('local-rule');
+    expect(result.fallbackFrom).toBe('spacy');
+    expect(result.chunks.length).toBeGreaterThan(0);
+  });
+
+  it('uses the active engine when it succeeds', async () => {
+    const registry = new ChunkerRegistry();
+    registry.register(new LocalRuleChunker());
+
+    const result = await registry.chunk(SAMPLE, options);
+
+    expect(result.engineId).toBe('local-rule');
+    expect(result.fallbackFrom).toBeUndefined();
+  });
+});
+
+describe('LRUCache', () => {
+  it('evicts the least recently used entry and refreshes recency on get', () => {
+    const cache = new LRUCache<string, number>(2);
+    cache.set('a', 1);
+    cache.set('b', 2);
+    expect(cache.get('a')).toBe(1);
+    cache.set('c', 3);
+
+    expect(cache.has('a')).toBe(true);
+    expect(cache.has('b')).toBe(false);
+    expect(cache.has('c')).toBe(true);
+    expect(cache.size).toBe(2);
+  });
+
+  it('rejects invalid capacities', () => {
+    expect(() => new LRUCache<string, number>(0)).toThrow(RangeError);
+    expect(() => new LRUCache<string, number>(1.5)).toThrow(RangeError);
+  });
+});
+
+describe('Pacer', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function createPacer(wpm = 300): {
+    pacer: Pacer;
+    onAdvance: ReturnType<typeof vi.fn>;
+    states: boolean[];
+  } {
+    vi.useFakeTimers();
+    const onAdvance = vi.fn();
+    const states: boolean[] = [];
+    const pacer = new Pacer(wpm, onAdvance, (running) => states.push(running));
+    return { pacer, onAdvance, states };
+  }
+
+  it('starts, fires the advance callback, and pauses with state changes', () => {
+    const { pacer, onAdvance, states } = createPacer(300);
+
+    pacer.start(3); // 3 words at 300 WPM = 600 ms
+    expect(pacer.isRunning).toBe(true);
+    expect(states).toEqual([true]);
+
+    vi.advanceTimersByTime(599);
+    expect(onAdvance).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onAdvance).toHaveBeenCalledTimes(1);
+    expect(pacer.isRunning).toBe(true);
+
+    pacer.pause();
+    expect(pacer.isRunning).toBe(false);
+    expect(states).toEqual([true, false]);
+  });
+
+  it('reschedules immediately when WPM changes while running', () => {
+    const { pacer, onAdvance } = createPacer(300);
+
+    pacer.start(3); // 600 ms
+    vi.advanceTimersByTime(100);
+
+    pacer.setWpm(600); // 3 words at 600 WPM = 300 ms from now
+    vi.advanceTimersByTime(299);
+    expect(onAdvance).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(1);
+    expect(onAdvance).toHaveBeenCalledTimes(1);
+
+    pacer.pause();
+  });
+
+  it('cancels pending timers on pause and does not schedule while paused', () => {
+    const { pacer, onAdvance, states } = createPacer(300);
+
+    pacer.start(4); // 800 ms
+    vi.advanceTimersByTime(400);
+    pacer.pause();
+
+    pacer.setWpm(100);
+    vi.advanceTimersByTime(5000);
+
+    expect(onAdvance).not.toHaveBeenCalled();
+    expect(pacer.isRunning).toBe(false);
+    expect(states).toEqual([true, false]);
+  });
+});
+
+describe('hashString', () => {
+  it('is deterministic and distinguishes different strings', () => {
+    expect(hashString('hello world')).toBe(hashString('hello world'));
+    expect(hashString('hello world')).not.toBe(hashString('hello worlds'));
+    expect(hashString('')).toBe(hashString(''));
+  });
+});

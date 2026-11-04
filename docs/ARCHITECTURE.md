@@ -1,0 +1,78 @@
+# Architecture Notes
+
+This document records the non-obvious implementation decisions behind Chunk Reader. Product requirements live in [PROJECT_CONTRACT.md](PROJECT_CONTRACT.md); the original plan lives in [../chunk_reader_implementation_plan.md](../chunk_reader_implementation_plan.md).
+
+## System overview
+
+```text
+Popup (settings) ──chrome.storage.local──▶ Content controller
+                                              │
+                    ┌─────────────────────────┼───────────────────────┐
+                    ▼                         ▼                       ▼
+              DomLocator              ChunkerRegistry           Pacer + FloatWidget
+          (blocks + TextMap)                │                          │
+                    │             ┌─────────┼─────────┐                │
+                    ▼             ▼         ▼         ▼                ▼
+            CSS Highlight   LocalRule  OpenAI     spaCy         CSS range rendering
+              Renderer       engine    engine     (stub)
+                                   │         │
+                                   │         └──runtime message──▶ Service worker
+                                   │                                └── fetch endpoint
+                                   └── local fallback
+```
+
+## Decisions
+
+### 1. Engine abstraction and fallback
+
+`IChunkerEngine` is intentionally tiny (`id`, `name`, `description`, `chunk`). `ChunkerRegistry` owns engine selection and the only cross-engine policy: if the selected engine rejects, the local rule engine answers and the result reports `fallbackFrom` plus the error. This keeps error policy out of the engines and makes new engines a registration, not a content-script change.
+
+Trade-off: the registry is per document and cheap to recreate; recreating it on settings changes drops the AI engine's in-memory cache. This is acceptable because users rarely change engines mid-article, while stale configuration is worse.
+
+### 2. Local chunking algorithm
+
+`LocalRuleChunker` uses compromise only for sentence segmentation and POS/offset data. Boundaries are deterministic rules over tags and a small function-word lexicon:
+
+1. comma/semicolon/colon/dash closes a phrase;
+2. start a new unit before subordinators, coordinators, prepositions, clause-opening pronouns, and predicate verbs following a subject;
+3. split oversized units at the highest-scoring natural boundary;
+4. merge undersized units (within a sentence) up to the granularity maximum.
+
+Offsets come from compromise's term offsets and are validated by slicing the source text. Trailing punctuation is attached to the preceding chunk for visual coherence. This is fast and offline; it is not a full dependency parser. The `SpacyChunker` slot exists for that upgrade.
+
+### 3. Zero-DOM-mutation rendering
+
+The active chunk is a `Range` stored in a `Highlight` registered on `CSS.highlights`. Nothing is wrapped, split, or inserted into host text. Theme rules live in a constructed stylesheet assigned to `document.adoptedStyleSheets`, which avoids injecting a `<style>` element and is not blocked by most page CSPs. Spotlight mode registers a second highlight over the rest of the paragraph, while the active range stays in the first highlight.
+
+Trade-off: Chrome/Edge 105+ only. There is no `<mark>` fallback because a fallback would violate the zero-mutation requirement.
+
+### 4. AI requests run in the service worker
+
+Since Chrome 85, content scripts are subject to the page's CORS rules, and a content-script `fetch` can also be affected by page CSP. Arbitrary user endpoints (Ollama, LM Studio, DeepSeek, OpenAI) would therefore be unreliable from the page.
+
+The content script sends a validated `chunk-reader:completion` runtime message to the service worker. The worker calls `fetchChatCompletion` (with `host_permissions` for cross-origin access), enforces a timeout with `AbortController`, and returns a discriminated result. The API key travels only between extension contexts, never through page JavaScript. The popup can call the same transport directly because extension pages already bypass CORS with host permissions.
+
+The engine's LRU-200 cache and in-flight map sit in front of the transport. Returned chunks are trimmed, matched back to the source with case-insensitive and whitespace-flexible fallbacks, and rejected if less than half the source words can be located. This converts model formatting drift into a local fallback rather than a broken highlight.
+
+### 5. Block discovery and offset mapping
+
+`DomLocator` walks text nodes once, groups them by the nearest paragraph-like ancestor, filters hidden/navigation/code regions and predominantly non-Latin text, and builds a `BlockTextMap`. The map concatenates the accepted text nodes and records `(node, start, end)` segments. Chunk offsets are translated to `Range`s by binary search over the segments; mouse positions are translated back through `caretPositionFromPoint` / `caretRangeFromPoint`.
+
+Trade-off: open shadow roots and iframes are not traversed. Supporting them requires injecting per-frame and recursive shadow-root walking, which is deferred.
+
+### 6. Build: Vite for the popup, esbuild for classic scripts
+
+MV3 content scripts are classic scripts and cannot contain static imports. A normal Vite multi-entry build would hoist shared modules into an imported chunk. The config therefore builds only the popup with Vite and bundles `content.ts` / `service-worker.ts` with esbuild in IIFE format after each Vite build. `buildStart` registers every source file as a Rollup watch file so `vite build --watch` also rebuilds the esbuild outputs.
+
+Trade-off: two bundlers. The alternative (a dedicated extension plugin) adds a dependency, and content scripts cannot use the module graph anyway.
+
+### 7. Pacing and navigation
+
+`Pacer` is a dumb WPM timer: it only schedules the next tick and reports running state. The content controller serializes all navigation through a promise chain, so keyboard input and pacer ticks never race. Each tick awaits chunking of the next block, then schedules the next delay based on the new chunk's word count. The controller prefetches the following block to hide AI latency.
+
+## Known residual risks
+
+- Heuristic chunking can produce awkward boundaries on unusual syntax; the AI engine is the semantic upgrade path.
+- AI output is untrusted input: it is validated for shape and source alignment, but a malicious endpoint could still return arbitrary chunk strings that map to the source (the mapping never injects text into the page).
+- Settings are a single storage object; simultaneous writers can lose an update.
+- The API key is stored unencrypted in `chrome.storage.local`.

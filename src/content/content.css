@@ -1,0 +1,13 @@
+/*
+ * Baseline highlight styles. The content script applies the user's theme color
+ * through a constructed stylesheet; these rules are a fallback if that fails.
+ * No page DOM nodes are wrapped or modified.
+ */
+::highlight(chunk-reader-active) {
+  background-color: #ffe58f;
+  color: #10131a;
+}
+
+::highlight(chunk-reader-dim) {
+  color: rgba(107, 114, 128, 0.42);
+}

@@ -1,6 +1,8 @@
 export interface TextChunk {
   text: string;
-  startOffset: number; // Character offset within sentence/block
+  /** Character offset of the first character, relative to the source text. */
+  startOffset: number;
+  /** Character offset one past the last character. */
   endOffset: number;
   wordCount: number;
 }
@@ -13,8 +15,10 @@ export interface ChunkOptions {
 }
 
 export interface OpenAIConfig {
+  /** e.g. https://api.openai.com/v1 or http://localhost:11434/v1 */
   baseUrl: string;
   apiKey: string;
+  /** e.g. gpt-4o-mini, deepseek-chat, llama3 */
   model: string;
   timeoutMs?: number;
 }
@@ -23,10 +27,19 @@ export interface ExtensionSettings {
   enabled: boolean;
   engine: EngineType;
   granularity: Granularity;
-  themeColor: string; // hex or CSS color
+  themeColor: string;
   spotlightMode: boolean;
   wpm: number;
   openAIConfig: OpenAIConfig;
+}
+
+export const MIN_WPM = 100;
+export const MAX_WPM = 800;
+
+export function clampWpm(value: unknown): number {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return 250;
+  return Math.min(MAX_WPM, Math.max(MIN_WPM, Math.round(numeric)));
 }
 
 export const DEFAULT_SETTINGS: ExtensionSettings = {

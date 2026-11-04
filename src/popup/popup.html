@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chunk Reader Settings</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="app-header">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">◧</div>
+          <div class="brand-text">
+            <h1>Chunk Reader</h1>
+            <p>Read English in meaning units</p>
+          </div>
+        </div>
+        <label class="switch" title="Enable or disable chunk highlighting">
+          <input id="enabled" type="checkbox" aria-label="Enable Chunk Reader" />
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+        </label>
+      </header>
+
+      <section class="card">
+        <h2>Chunking engine</h2>
+        <div class="engine-list">
+          <label class="engine-option">
+            <input type="radio" name="engine" value="local-rule" />
+            <span class="engine-body">
+              <span class="engine-title">Local rules <span class="tag">Offline</span></span>
+              <span class="engine-desc">compromise.js syntax + phrase rules. Instant and private.</span>
+            </span>
+          </label>
+          <label class="engine-option">
+            <input type="radio" name="engine" value="openai-compatible" />
+            <span class="engine-body">
+              <span class="engine-title">Custom AI <span class="tag">API</span></span>
+              <span class="engine-desc">Any OpenAI-compatible endpoint, with cached requests.</span>
+            </span>
+          </label>
+          <label class="engine-option is-disabled" aria-disabled="true">
+            <input type="radio" name="engine" value="spacy" disabled />
+            <span class="engine-body">
+              <span class="engine-title">spaCy syntax <span class="tag">Soon</span></span>
+              <span class="engine-desc">Dependency-parse engine slot reserved for a future release.</span>
+            </span>
+          </label>
+        </div>
+
+        <div id="openai-panel" class="engine-panel" hidden>
+          <label class="field">
+            <span class="field-label">API Base URL</span>
+            <input
+              id="base-url"
+              type="url"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="https://api.openai.com/v1"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">API Key</span>
+            <span class="secret-field">
+              <input
+                id="api-key"
+                type="password"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder="sk-..."
+              />
+              <button id="toggle-key" type="button" class="text-button" aria-pressed="false">
+                Show
+              </button>
+            </span>
+          </label>
+          <label class="field">
+            <span class="field-label">Model</span>
+            <input
+              id="model"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="gpt-4o-mini"
+            />
+          </label>
+          <p class="hint">
+            Works with OpenAI, DeepSeek, Ollama, LM Studio, SiliconFlow, and similar endpoints.
+            The key is stored only in <code>chrome.storage.local</code>.
+          </p>
+          <button id="test-connection" type="button" class="button secondary">
+            Test connection
+          </button>
+          <p id="test-result" class="test-result" role="status" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Granularity</h2>
+        <div class="segmented" role="radiogroup" aria-label="Chunk granularity">
+          <label>
+            <input type="radio" name="granularity" value="short" />
+            <span>Short<small>2–4 words</small></span>
+          </label>
+          <label>
+            <input type="radio" name="granularity" value="standard" />
+            <span>Standard<small>4–7 words</small></span>
+          </label>
+          <label>
+            <input type="radio" name="granularity" value="long" />
+            <span>Long<small>7–12 words</small></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <h2>Reading speed</h2>
+          <output id="wpm-value" for="wpm" class="value">250 WPM</output>
+        </div>
+        <input
+          id="wpm"
+          class="slider"
+          type="range"
+          min="100"
+          max="800"
+          step="25"
+          aria-label="Default words per minute"
+        />
+        <div class="slider-scale" aria-hidden="true">
+          <span>100</span>
+          <span>450</span>
+          <span>800</span>
+        </div>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Spotlight focus</strong>
+            <small>Dim the rest of the paragraph around the active chunk.</small>
+          </span>
+          <span class="switch small">
+            <input id="spotlight" type="checkbox" aria-label="Spotlight focus mode" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <h2 class="section-title">Highlight color</h2>
+        <div id="theme-swatches" class="swatches" role="radiogroup" aria-label="Highlight color">
+          <button
+            type="button"
+            class="swatch swatch-amber"
+            data-color="#ffe58f"
+            aria-label="Warm amber"
+            aria-pressed="false"
+          ></button>
+          <button
+            type="button"
+            class="swatch swatch-mint"
+            data-color="#b9f5d0"
+            aria-label="Mint green"
+            aria-pressed="false"
+          ></button>
+          <button
+            type="button"
+            class="swatch swatch-ice"
+            data-color="#bae6fd"
+            aria-label="Ice blue"
+            aria-pressed="false"
+          ></button>
+          <button
+            type="button"
+            class="swatch swatch-lavender"
+            data-color="#ddd6fe"
+            aria-label="Lavender"
+            aria-pressed="false"
+          ></button>
+          <button
+            type="button"
+            class="swatch swatch-coral"
+            data-color="#fecdd3"
+            aria-label="Coral pink"
+            aria-pressed="false"
+          ></button>
+        </div>
+      </section>
+
+      <footer class="footer">
+        <span><kbd>Alt</kbd> + <kbd>C</kbd> toggle on any page</span>
+        <span id="save-state" class="save-state" aria-live="polite">Saved</span>
+      </footer>
+    </main>
+    <script type="module" src="./popup.ts"></script>
+  </body>
+</html>
