@@ -42,7 +42,7 @@ To test locally, open [tests/fixtures/reading-sample.html](tests/fixtures/readin
 | `Space` | Start or pause the auto-pacer |
 | `Escape` | Pause the pacer and clear the highlight |
 
-The floating pill (bottom-right, draggable via its grip) offers play/pause, ±25 WPM, S/M/L granularity, an engine status dot, and a minimize button. All settings can also be changed in the extension popup, which is the canonical place for engine and theme configuration. The popup's **键盘步进 (Keyboard Navigation)** switch (on by default) controls whether the arrow keys step between chunks; when it is off, arrow keys keep their native scrolling and caret behavior.
+The floating pill (bottom-right, draggable via its grip) offers play/pause, ±25 WPM, S/M/L granularity, an engine status dot, and a minimize button. All settings can also be changed in the extension popup, which is the canonical place for engine and theme configuration. The popup's **Keyboard navigation** switch (on by default) controls whether the arrow keys step between chunks; when it is off, arrow keys keep their native scrolling and caret behavior.
 
 ### Granularity
 
