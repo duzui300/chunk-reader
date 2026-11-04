@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Keyboard navigation toggle in the popup (enabled by default). When disabled, the content script leaves `ArrowLeft`/`ArrowRight` to the browser for native scrolling and caret navigation.
+
 ## [0.1.0] - 2026-11-04
 
 ### Added

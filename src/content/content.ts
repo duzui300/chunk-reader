@@ -188,6 +188,11 @@ class ChunkReaderContent {
     if (event.composedPath().includes(this.widget.host)) return;
     if (isEditableEvent(event)) return;
 
+    // When keyboard stepping is off, leave arrow keys to the browser so
+    // native scrolling and caret navigation keep working.
+    const isChunkStepKey = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+    if (isChunkStepKey && !this.settings.keyboardNavigation) return;
+
     switch (event.key) {
       case 'ArrowRight':
         event.preventDefault();

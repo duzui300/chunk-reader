@@ -293,6 +293,14 @@ describe('normalizeSettings', () => {
     expect(settings).toEqual(DEFAULT_SETTINGS);
   });
 
+  it('normalises the keyboard navigation flag', () => {
+    expect(normalizeSettings({}).keyboardNavigation).toBe(true);
+    expect(normalizeSettings({ keyboardNavigation: false }).keyboardNavigation).toBe(false);
+    expect(normalizeSettings({ keyboardNavigation: true }).keyboardNavigation).toBe(true);
+    expect(normalizeSettings({ keyboardNavigation: 'no' }).keyboardNavigation).toBe(true);
+    expect(normalizeSettings({ keyboardNavigation: 0 }).keyboardNavigation).toBe(true);
+  });
+
   it('clamps and validates persisted values', () => {
     const settings = normalizeSettings({
       engine: 'bogus',

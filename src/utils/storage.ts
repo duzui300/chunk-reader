@@ -74,6 +74,10 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
       typeof input.spotlightMode === 'boolean'
         ? input.spotlightMode
         : DEFAULT_SETTINGS.spotlightMode,
+    keyboardNavigation:
+      typeof input.keyboardNavigation === 'boolean'
+        ? input.keyboardNavigation
+        : DEFAULT_SETTINGS.keyboardNavigation,
     wpm: clampWpm(input.wpm ?? DEFAULT_SETTINGS.wpm),
     openAIConfig: {
       baseUrl,

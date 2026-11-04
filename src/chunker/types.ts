@@ -30,6 +30,7 @@ export interface ExtensionSettings {
   themeColor: string;
   spotlightMode: boolean;
   wpm: number;
+  keyboardNavigation: boolean;
   openAIConfig: OpenAIConfig;
 }
 
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   themeColor: '#ffe58f', // warm soft amber
   spotlightMode: false,
   wpm: 250,
+  keyboardNavigation: true,
   openAIConfig: {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',

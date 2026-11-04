@@ -38,6 +38,7 @@ const testResult = byId<HTMLParagraphElement>('test-result');
 const wpmInput = byId<HTMLInputElement>('wpm');
 const wpmValue = byId<HTMLOutputElement>('wpm-value');
 const spotlightInput = byId<HTMLInputElement>('spotlight');
+const keyboardNavigationInput = byId<HTMLInputElement>('keyboard-navigation');
 const swatchButtons = [...document.querySelectorAll<HTMLButtonElement>('.swatch')];
 const saveState = byId<HTMLSpanElement>('save-state');
 
@@ -93,6 +94,7 @@ function hydrate(): void {
   wpmInput.value = String(settings.wpm);
   wpmValue.textContent = `${settings.wpm} WPM`;
   spotlightInput.checked = settings.spotlightMode;
+  keyboardNavigationInput.checked = settings.keyboardNavigation;
 
   renderSwatches(settings.themeColor);
   updateEnginePanel();
@@ -205,6 +207,10 @@ function bindEvents(): void {
 
   spotlightInput.addEventListener('change', () => {
     queueSave({ spotlightMode: spotlightInput.checked }, 0);
+  });
+
+  keyboardNavigationInput.addEventListener('change', () => {
+    queueSave({ keyboardNavigation: keyboardNavigationInput.checked }, 0);
   });
 
   for (const button of swatchButtons) {
