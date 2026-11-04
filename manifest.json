@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "Chunk Reader - English Reading Assistant",
+  "version": "0.1.0",
+  "description": "Train phrase-by-phrase English chunk reading with instant highlight and auto-pacing.",
+  "permissions": [
+    "storage",
+    "activeTab"
+  ],
+  "action": {
+    "default_popup": "src/popup/popup.html",
+    "default_title": "Chunk Reader Settings"
+  },
+  "background": {
+    "service_worker": "service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "toggle-chunk-reading": {
+      "suggested_key": {
+        "default": "Alt+C",
+        "mac": "Alt+C"
+      },
+      "description": "Toggle Chunk Reading Mode"
+    }
+  }
+}
