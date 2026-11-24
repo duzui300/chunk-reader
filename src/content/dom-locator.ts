@@ -36,12 +36,20 @@ const SKIP_SELECTOR = [
   'select',
   'button',
   'nav',
+  'header',
   'aside',
   'footer',
   'form',
+  'dialog',
+  '[role="dialog"]',
   'chunk-reader-widget',
+  '.katex',
+  '.MathJax',
+  'mjx-container',
+  '[hidden]',
   '[contenteditable=""]',
   '[contenteditable="true"]',
+  '[contenteditable="plaintext-only"]',
   '[aria-hidden="true"]'
 ].join(', ');
 
@@ -49,31 +57,58 @@ export interface TextSegment {
   node: Text;
   start: number;
   end: number;
+  /** Segments sharing a groupId are not separated by skipped inline nodes (e.g. <code>). */
+  groupId: number;
+}
+
+export interface TextNodeEntry {
+  node: Text;
+  groupId: number;
+  /** Optional synthetic separator inserted before this node (e.g. for <br>). */
+  virtualSpaceBefore?: boolean;
 }
 
 /**
  * Maps offsets in a concatenated block string back to DOM text nodes. Offsets
- * never require modifying the page; ranges are created on demand.
+ * never require modifying the page; ranges are created on demand and split across
+ * skipped inline elements (like <code>) so excluded elements are never highlighted.
  */
 export class BlockTextMap {
   readonly text: string;
   readonly segments: TextSegment[];
   private readonly segmentByNode = new Map<Text, TextSegment>();
 
-  constructor(nodes: Text[]) {
+  constructor(input: Text[] | TextNodeEntry[]) {
+    const entries: TextNodeEntry[] = input.map((item) =>
+      'node' in item ? item : { node: item, groupId: 0 }
+    );
+
     const parts: string[] = [];
     const segments: TextSegment[] = [];
     let offset = 0;
+    let endsWithSpace = true;
 
-    for (const node of nodes) {
-      const value = node.data;
+    for (const entry of entries) {
+      const value = entry.node.data;
       if (!value) continue;
 
-      const segment: TextSegment = { node, start: offset, end: offset + value.length };
+      if (entry.virtualSpaceBefore && !endsWithSpace && !/^\s/.test(value)) {
+        parts.push(' ');
+        offset += 1;
+        endsWithSpace = true;
+      }
+
+      const segment: TextSegment = {
+        node: entry.node,
+        start: offset,
+        end: offset + value.length,
+        groupId: entry.groupId
+      };
       segments.push(segment);
-      this.segmentByNode.set(node, segment);
+      this.segmentByNode.set(entry.node, segment);
       parts.push(value);
       offset += value.length;
+      endsWithSpace = /\s$/.test(value);
     }
 
     this.text = parts.join('');
@@ -93,7 +128,7 @@ export class BlockTextMap {
     const clamped = Math.max(0, Math.min(offset, this.text.length));
     const last = this.segments[this.segments.length - 1];
 
-    if (clamped >= this.text.length) {
+    if (clamped >= last.end) {
       return { node: last.node, offset: last.end - last.start };
     }
 
@@ -106,26 +141,67 @@ export class BlockTextMap {
     }
 
     const segment = this.segments[low];
-    return { node: segment.node, offset: clamped - segment.start };
+    const localOffset = Math.max(0, clamped - segment.start);
+    return { node: segment.node, offset: localOffset };
   }
 
   toRange(start: number, end: number): Range | null {
+    const ranges = this.toRanges(start, end);
+    return ranges[0] ?? null;
+  }
+
+  /**
+   * Produces one DOM Range per contiguous text-node group overlapping [start, end],
+   * preventing skipped inline nodes (such as <code> or <br>) from being highlighted.
+   */
+  toRanges(start: number, end: number): Range[] {
     const safeStart = Math.max(0, Math.min(start, this.text.length));
     const safeEnd = Math.max(0, Math.min(end, this.text.length));
-    if (safeEnd <= safeStart) return null;
+    if (safeEnd <= safeStart || this.segments.length === 0) return [];
 
-    const startPosition = this.locate(safeStart);
-    const endPosition = this.locate(safeEnd);
-    if (!startPosition || !endPosition) return null;
+    const runs: Array<{
+      groupId: number;
+      startNode: Text;
+      startOffset: number;
+      endNode: Text;
+      endOffset: number;
+    }> = [];
 
-    try {
-      const range = document.createRange();
-      range.setStart(startPosition.node, startPosition.offset);
-      range.setEnd(endPosition.node, endPosition.offset);
-      return range;
-    } catch {
-      return null;
+    for (const segment of this.segments) {
+      if (segment.end <= safeStart) continue;
+      if (segment.start >= safeEnd) break;
+
+      const localStart = Math.max(0, safeStart - segment.start);
+      const localEnd = Math.min(segment.end - segment.start, safeEnd - segment.start);
+      if (localEnd <= localStart) continue;
+
+      const currentRun = runs[runs.length - 1];
+      if (currentRun && currentRun.groupId === segment.groupId) {
+        currentRun.endNode = segment.node;
+        currentRun.endOffset = localEnd;
+      } else {
+        runs.push({
+          groupId: segment.groupId,
+          startNode: segment.node,
+          startOffset: localStart,
+          endNode: segment.node,
+          endOffset: localEnd
+        });
+      }
     }
+
+    const ranges: Range[] = [];
+    for (const run of runs) {
+      try {
+        const range = document.createRange();
+        range.setStart(run.startNode, run.startOffset);
+        range.setEnd(run.endNode, run.endOffset);
+        ranges.push(range);
+      } catch {
+        // Ignore detached or mutated nodes.
+      }
+    }
+    return ranges;
   }
 }
 
@@ -139,6 +215,19 @@ export interface PointHit {
   block: TextBlock;
   node: Text;
   offset: number;
+}
+
+interface ElementCollectorState {
+  entries: TextNodeEntry[];
+  groupId: number;
+  pendingVirtualSpace: boolean;
+  lastAcceptedHadNonSpace: boolean;
+}
+
+function isSkippedElement(element: Element): boolean {
+  if (element.matches(SKIP_SELECTOR)) return true;
+  if (element instanceof HTMLElement && element.isContentEditable) return true;
+  return false;
 }
 
 /**
@@ -158,27 +247,54 @@ export class DomLocator {
     const root = document.body;
     if (!root) return;
 
-    const nodesByElement = new Map<HTMLElement, Text[]>();
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node: Node): number => this.acceptTextNode(node)
+    const statesByElement = new Map<HTMLElement, ElementCollectorState>();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode: (node: Node): number => this.acceptNode(node, statesByElement)
     });
 
     let current = walker.nextNode();
     while (current) {
-      const textNode = current as Text;
-      const element = this.findBlockElement(textNode);
-      if (element) {
-        const existing = nodesByElement.get(element);
-        if (existing) existing.push(textNode);
-        else nodesByElement.set(element, [textNode]);
+      if (current.nodeType === Node.TEXT_NODE) {
+        const textNode = current as Text;
+        const element = this.findBlockElement(textNode);
+        if (element) {
+          let state = statesByElement.get(element);
+          if (!state) {
+            state = {
+              entries: [],
+              groupId: 0,
+              pendingVirtualSpace: false,
+              lastAcceptedHadNonSpace: false
+            };
+            statesByElement.set(element, state);
+          }
+
+          const value = textNode.data;
+          const isWhitespaceOnly = value.trim().length === 0;
+
+          if (isWhitespaceOnly) {
+            if (state.lastAcceptedHadNonSpace) {
+              state.pendingVirtualSpace = true;
+            }
+          } else {
+            state.entries.push({
+              node: textNode,
+              groupId: state.groupId,
+              virtualSpaceBefore: state.pendingVirtualSpace
+            });
+            state.pendingVirtualSpace = false;
+            state.lastAcceptedHadNonSpace = true;
+          }
+        }
       }
       current = walker.nextNode();
     }
 
-    for (const [element, nodes] of nodesByElement) {
+    for (const [element, state] of statesByElement) {
+      if (state.entries.length === 0) continue;
       if (!element.isConnected || !isElementVisible(element)) continue;
 
-      const map = new BlockTextMap(nodes);
+      const map = new BlockTextMap(state.entries);
       if (!looksEnglish(map.text)) continue;
 
       const block: TextBlock = { element, text: map.text, map };
@@ -204,6 +320,7 @@ export class DomLocator {
       node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
 
     while (element) {
+      if (isSkippedElement(element)) return null;
       const block = this.blockByElement.get(element);
       if (block) return block;
       element = element.parentElement;
@@ -246,6 +363,7 @@ export class DomLocator {
     if (!block) return null;
 
     if (node.nodeType === Node.TEXT_NODE) {
+      if (block.map.offsetFor(node as Text, offset) === null) return null;
       return { block, node: node as Text, offset };
     }
 
@@ -254,13 +372,47 @@ export class DomLocator {
     return { block, node: first.node, offset: 0 };
   }
 
-  private acceptTextNode(node: Node): number {
+  private acceptNode(
+    node: Node,
+    statesByElement: Map<HTMLElement, ElementCollectorState>
+  ): number {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      const element = node as Element;
+      if (isSkippedElement(element)) {
+        const ancestorBlock = element.parentElement?.closest(BLOCK_SELECTOR);
+        if (ancestorBlock instanceof HTMLElement) {
+          const state = statesByElement.get(ancestorBlock);
+          if (state) {
+            state.groupId += 1;
+            state.pendingVirtualSpace = true;
+          }
+        }
+        return NodeFilter.FILTER_REJECT;
+      }
+
+      if (element.tagName === 'BR' || element.matches(BLOCK_SELECTOR)) {
+        const ancestorBlock = element.parentElement?.closest(BLOCK_SELECTOR);
+        if (ancestorBlock instanceof HTMLElement) {
+          const state = statesByElement.get(ancestorBlock);
+          if (state) {
+            state.groupId += 1;
+            state.pendingVirtualSpace = true;
+          }
+        }
+        return NodeFilter.FILTER_SKIP;
+      }
+
+      return NodeFilter.FILTER_SKIP;
+    }
+
     const value = node.nodeValue;
-    if (!value || value.trim().length === 0) return NodeFilter.FILTER_REJECT;
+    if (!value || value.length === 0) return NodeFilter.FILTER_REJECT;
 
     const parent = (node as Text).parentElement;
     if (!parent) return NodeFilter.FILTER_REJECT;
-    if (parent.closest(SKIP_SELECTOR)) return NodeFilter.FILTER_REJECT;
+    if (parent.closest(SKIP_SELECTOR) || parent.isContentEditable) {
+      return NodeFilter.FILTER_REJECT;
+    }
 
     return NodeFilter.FILTER_ACCEPT;
   }
@@ -271,7 +423,7 @@ export class DomLocator {
 
     const element = parent.closest(BLOCK_SELECTOR);
     if (!(element instanceof HTMLElement)) return null;
-    if (element.closest(SKIP_SELECTOR)) return null;
+    if (element.closest(SKIP_SELECTOR) || element.isContentEditable) return null;
 
     return element;
   }
@@ -281,5 +433,14 @@ function isElementVisible(element: HTMLElement): boolean {
   if (element.getClientRects().length === 0) return false;
 
   const style = window.getComputedStyle(element);
-  return style.display !== 'none' && style.visibility !== 'hidden';
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 1 && rect.height <= 1 && style.overflow === 'hidden') {
+    return false;
+  }
+
+  return true;
 }

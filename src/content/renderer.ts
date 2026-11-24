@@ -50,13 +50,17 @@ export class ChunkHighlightRenderer {
     if (!enabled) this.dimHighlight?.clear();
   }
 
-  render(active: Range | null, dimRanges: Range[]): void {
+  render(active: Range | Range[] | null, dimRanges: Range[]): void {
     if (!this.supported) return;
 
     this.activeHighlight?.clear();
     this.dimHighlight?.clear();
 
-    if (active) this.activeHighlight?.add(active);
+    if (Array.isArray(active)) {
+      for (const range of active) this.activeHighlight?.add(range);
+    } else if (active) {
+      this.activeHighlight?.add(active);
+    }
 
     if (this.spotlight) {
       for (const range of dimRanges) this.dimHighlight?.add(range);
