@@ -1,4 +1,4 @@
-import nlp from 'compromise';
+import nlp from 'compromise/two';
 import type { IChunkerEngine } from '../base';
 import type { ChunkOptions, Granularity, TextChunk } from '../types';
 import { countWords, extendEndOverTrailingPunctuation } from '../utils/text';
@@ -6,13 +6,33 @@ import { countWords, extendEndOverTrailingPunctuation } from '../utils/text';
 interface Profile {
   min: number;
   max: number;
+  ideal: number;
+  commaBreakBonus: number;
+  strongPunctBonus: number;
 }
 
 const PROFILES: Record<Granularity, Profile> = {
-  short: { min: 2, max: 4 },
-  standard: { min: 4, max: 7 },
-  long: { min: 7, max: 12 }
+  short: { min: 2, max: 4, ideal: 3, commaBreakBonus: 24, strongPunctBonus: 42 },
+  standard: { min: 4, max: 7, ideal: 5.5, commaBreakBonus: 20, strongPunctBonus: 36 },
+  long: { min: 7, max: 12, ideal: 9.5, commaBreakBonus: 12, strongPunctBonus: 26 }
 };
+
+type Role =
+  | 'det'
+  | 'pronoun'
+  | 'prep'
+  | 'inf-to'
+  | 'subord'
+  | 'coord'
+  | 'aux'
+  | 'neg'
+  | 'verb'
+  | 'participle'
+  | 'adj'
+  | 'adv'
+  | 'noun'
+  | 'particle'
+  | 'other';
 
 interface Token {
   text: string;
@@ -22,11 +42,12 @@ interface Token {
   post: string;
   tags: string[];
   wordCount: number;
-}
-
-interface TokenChunk {
-  tokens: Token[];
-  wordCount: number;
+  role: Role;
+  hasContractionVerb: boolean;
+  opensParen: boolean;
+  closesParen: boolean;
+  parenGroupId: number;
+  mwuJoinNext: boolean;
 }
 
 interface CompromiseOffset {
@@ -48,6 +69,91 @@ interface CompromiseSentence {
   offset?: CompromiseOffset;
 }
 
+const DETERMINERS = new Set([
+  'a',
+  'an',
+  'the',
+  'this',
+  'these',
+  'those',
+  'my',
+  'your',
+  'his',
+  'her',
+  'its',
+  'our',
+  'their',
+  'some',
+  'any',
+  'each',
+  'every',
+  'no',
+  'another',
+  'such',
+  'several',
+  'many',
+  'few',
+  'most',
+  'all',
+  'both',
+  'either',
+  'neither'
+]);
+
+const PRONOUNS = new Set([
+  'i',
+  'you',
+  'he',
+  'she',
+  'it',
+  'we',
+  'they',
+  'me',
+  'him',
+  'her',
+  'us',
+  'them',
+  'myself',
+  'yourself',
+  'himself',
+  'herself',
+  'itself',
+  'ourselves',
+  'themselves',
+  'this',
+  'these',
+  'those',
+  'who',
+  'whom',
+  'whose',
+  'which',
+  'what',
+  'someone',
+  'somebody',
+  'something',
+  'anyone',
+  'anybody',
+  'anything',
+  'everyone',
+  'everybody',
+  'everything',
+  'nobody',
+  'nothing',
+  'there'
+]);
+
+const SUBJECT_PRONOUNS = new Set([
+  'i',
+  'you',
+  'he',
+  'she',
+  'it',
+  'we',
+  'they',
+  'who',
+  'there'
+]);
+
 const SUBORDINATORS = new Set([
   'although',
   'though',
@@ -62,23 +168,19 @@ const SUBORDINATORS = new Set([
   'once',
   'whenever',
   'wherever',
-  'that',
-  'which',
-  'who',
-  'whom',
-  'whose',
   'where',
   'when',
   'why',
   'how',
   'before',
   'after',
-  'as'
+  'provided',
+  'assuming'
 ]);
 
 const COORDINATORS = new Set(['and', 'but', 'or', 'so', 'yet', 'nor']);
 
-const PREPOSITION_WORDS = new Set([
+const CORE_PREPOSITIONS = new Set([
   'in',
   'on',
   'at',
@@ -97,6 +199,7 @@ const PREPOSITION_WORDS = new Set([
   'between',
   'among',
   'through',
+  'throughout',
   'against',
   'within',
   'across',
@@ -110,190 +213,418 @@ const PREPOSITION_WORDS = new Set([
   'inside',
   'outside',
   'beneath',
+  'underneath',
+  'beside',
+  'besides',
   'alongside',
   'regarding',
   'concerning',
   'including',
-  'to'
+  'excluding',
+  'via',
+  'per',
+  'above',
+  'below',
+  'around',
+  'amid',
+  'unlike'
 ]);
 
-const PRONOUNS = new Set([
-  'i',
-  'you',
-  'he',
-  'she',
-  'it',
-  'we',
-  'they',
-  'me',
-  'him',
-  'her',
-  'us',
-  'them',
-  'this',
-  'that',
-  'these',
-  'those',
-  'who',
-  'whom',
-  'which',
-  'what',
-  'someone',
-  'something',
-  'anyone',
-  'everyone',
-  'nobody'
+const AUXILIARIES = new Set([
+  'am',
+  'is',
+  'are',
+  'was',
+  'were',
+  'be',
+  'been',
+  'being',
+  'have',
+  'has',
+  'had',
+  'having',
+  'do',
+  'does',
+  'did',
+  'will',
+  'would',
+  'shall',
+  'should',
+  'can',
+  'could',
+  'may',
+  'might',
+  'must',
+  'ought'
 ]);
 
-const DETERMINERS = new Set([
-  'a',
-  'an',
-  'the',
-  'this',
-  'that',
-  'these',
-  'those',
-  'my',
-  'your',
-  'his',
-  'her',
-  'its',
-  'our',
-  'their',
-  'some',
-  'any',
-  'each',
-  'every',
-  'no',
-  'another'
+const NEGATIONS = new Set(['not', 'never']);
+
+const PARTICLES = new Set([
+  'up',
+  'down',
+  'out',
+  'in',
+  'off',
+  'on',
+  'away',
+  'back',
+  'over',
+  'through',
+  'along',
+  'around',
+  'forward',
+  'aside',
+  'apart'
 ]);
 
-const FUNCTION_WORDS = new Set([
-  ...SUBORDINATORS,
-  ...COORDINATORS,
-  ...PREPOSITION_WORDS,
-  ...DETERMINERS
+const BASE_VERBS_AFTER_TO = new Set([
+  'be',
+  'have',
+  'do',
+  'go',
+  'get',
+  'make',
+  'take',
+  'see',
+  'come',
+  'think',
+  'look',
+  'want',
+  'give',
+  'use',
+  'find',
+  'tell',
+  'ask',
+  'work',
+  'seem',
+  'feel',
+  'try',
+  'leave',
+  'call',
+  'keep',
+  'let',
+  'begin',
+  'start',
+  'stop',
+  'run',
+  'read',
+  'write',
+  'buy',
+  'sell',
+  'pay',
+  'build',
+  'create',
+  'learn',
+  'study',
+  'help',
+  'show',
+  'solve',
+  'widen',
+  'skim',
+  'guess',
+  'open',
+  'close',
+  'move',
+  'stay',
+  'live',
+  'hold',
+  'bring',
+  'follow',
+  'understand',
+  'improve',
+  'handle',
+  'produce',
+  'check',
+  'test',
+  'break',
+  'grow'
 ]);
+
+const CLAUSE_TAKING_VERBS = new Set([
+  'say',
+  'says',
+  'said',
+  'tell',
+  'tells',
+  'told',
+  'think',
+  'thinks',
+  'thought',
+  'know',
+  'knows',
+  'knew',
+  'believe',
+  'believes',
+  'believed',
+  'hope',
+  'hopes',
+  'hoped',
+  'feel',
+  'feels',
+  'felt',
+  'find',
+  'finds',
+  'found',
+  'show',
+  'shows',
+  'showed',
+  'shown',
+  'mean',
+  'means',
+  'meant',
+  'suggest',
+  'suggests',
+  'suggested',
+  'argue',
+  'argues',
+  'argued',
+  'claim',
+  'claims',
+  'claimed',
+  'assume',
+  'assumes',
+  'assumed',
+  'notice',
+  'notices',
+  'noticed',
+  'realize',
+  'realizes',
+  'realized',
+  'ensure',
+  'ensures',
+  'ensured',
+  'indicate',
+  'indicates',
+  'indicated',
+  'prove',
+  'proves',
+  'proved',
+  'explain',
+  'explains',
+  'explained',
+  'note',
+  'notes',
+  'noted'
+]);
+
+const COMMON_AMBIGUOUS_FINITE_VERBS = new Set([
+  'handles',
+  'handle',
+  'produces',
+  'produced',
+  'requires',
+  'required',
+  'contains',
+  'contained',
+  'follows',
+  'followed',
+  'improves',
+  'improved',
+  'includes',
+  'included',
+  'supports',
+  'supported',
+  'creates',
+  'created',
+  'runs',
+  'works',
+  'worked',
+  'takes',
+  'makes',
+  'gives',
+  'comes',
+  'goes',
+  'sees',
+  'uses',
+  'used',
+  'shows',
+  'showed',
+  'needs',
+  'needed',
+  'wants',
+  'wanted',
+  'seems',
+  'seemed',
+  'feels',
+  'becomes',
+  'starts',
+  'started',
+  'stops',
+  'stopped',
+  'remains',
+  'remained',
+  'stays',
+  'stayed',
+  'leads',
+  'means',
+  'helps',
+  'helped',
+  'keeps',
+  'holds',
+  'moves',
+  'moved',
+  'allows',
+  'allowed',
+  'provides',
+  'provided',
+  'offers',
+  'offered',
+  'builds',
+  'built',
+  'depends',
+  'depended',
+  'affects',
+  'affected',
+  'changes',
+  'changed',
+  'causes',
+  'caused',
+  'lets',
+  'sets'
+]);
+
+const MULTIWORD_CONNECTORS: string[][] = [
+  ['in', 'order', 'to'],
+  ['as', 'well', 'as'],
+  ['in', 'spite', 'of'],
+  ['on', 'behalf', 'of'],
+  ['in', 'front', 'of'],
+  ['by', 'means', 'of'],
+  ['as', 'long', 'as'],
+  ['as', 'soon', 'as'],
+  ['as', 'far', 'as'],
+  ['even', 'though'],
+  ['even', 'if'],
+  ['so', 'that'],
+  ['such', 'as'],
+  ['instead', 'of'],
+  ['rather', 'than'],
+  ['because', 'of'],
+  ['due', 'to'],
+  ['according', 'to'],
+  ['prior', 'to'],
+  ['regardless', 'of'],
+  ['apart', 'from'],
+  ['except', 'for'],
+  ['out', 'of'],
+  ['not', 'only'],
+  ['but', 'also']
+];
+
+const LEADING_ATTACHABLE = /[“‘"(\[{«$€£¥#@]/;
+const COMMA_PUNCT = /,/;
+const STRONG_PUNCT = /[;:—–]/;
 
 function hasTag(token: Token, tag: string): boolean {
   return token.tags.includes(tag);
 }
 
-function isPreposition(token: Token): boolean {
-  if (token.tags.length > 0) return hasTag(token, 'Preposition');
-  return PREPOSITION_WORDS.has(token.lower);
+function cleanLower(raw: string): string {
+  return raw
+    .replace(/^[“‘"(\[{«$€£¥#@']+/, '')
+    .replace(/[”’"\)\]}».,;:!?]+$/, '')
+    .toLowerCase();
 }
 
-function isSubordinator(token: Token): boolean {
-  return SUBORDINATORS.has(token.lower);
+function adjustLeadingStart(source: string, rawStart: number, floor: number): number {
+  let cursor = rawStart;
+  while (cursor > floor) {
+    const ch = source[cursor - 1];
+    if (ch === "'") {
+      const beforeQuote = cursor - 2;
+      if (
+        beforeQuote < floor ||
+        /\s|[“‘"(\[{«—–]/.test(source[beforeQuote])
+      ) {
+        cursor -= 1;
+        continue;
+      }
+      break;
+    }
+    if (!LEADING_ATTACHABLE.test(ch)) break;
+    cursor -= 1;
+  }
+  return cursor;
 }
 
-function isCoordinator(token: Token): boolean {
-  return COORDINATORS.has(token.lower);
-}
-
-function isPronoun(token: Token): boolean {
-  return hasTag(token, 'Pronoun') || PRONOUNS.has(token.lower);
-}
-
-function isDeterminer(token: Token): boolean {
-  return hasTag(token, 'Determiner') || DETERMINERS.has(token.lower);
-}
-
-function isAdjective(token: Token): boolean {
-  return hasTag(token, 'Adjective');
-}
-
-function isNoun(token: Token): boolean {
-  return hasTag(token, 'Noun');
-}
-
-function isPredicateVerb(token: Token): boolean {
-  if (!hasTag(token, 'Verb')) return false;
-  if (hasTag(token, 'Auxiliary') || hasTag(token, 'Copula')) return true;
-  return !hasTag(token, 'Gerund') && !hasTag(token, 'Participle');
-}
-
-function currentHasVerb(tokens: Token[]): boolean {
-  return tokens.some((token) => hasTag(token, 'Verb'));
-}
-
-function isFunctionWord(token: Token): boolean {
-  return (
-    FUNCTION_WORDS.has(token.lower) ||
-    isDeterminer(token) ||
-    isPronoun(token) ||
-    isPreposition(token) ||
-    isSubordinator(token) ||
-    isCoordinator(token)
-  );
-}
-
-function wordCountOf(tokens: Token[]): number {
-  return tokens.reduce((total, token) => total + token.wordCount, 0);
-}
-
-function makeChunk(tokens: Token[]): TokenChunk {
-  return { tokens, wordCount: wordCountOf(tokens) };
-}
-
-function termToToken(term: CompromiseTerm, source: string): Token | null {
-  if (typeof term.text !== 'string' || term.text.length === 0) return null;
-
-  const start = typeof term.offset?.start === 'number' ? term.offset.start : -1;
-  const length = typeof term.offset?.length === 'number' ? term.offset.length : -1;
-  if (start < 0 || length <= 0 || start >= source.length) return null;
-
-  const end = Math.min(source.length, start + length);
-  if (end <= start) return null;
-
+function makeToken(
+  source: string,
+  start: number,
+  end: number,
+  post: string,
+  tags: string[],
+  normal?: string
+): Token {
   const raw = source.slice(start, end);
-  if (!/[A-Za-z0-9]/.test(raw)) return null;
-
-  const normal = typeof term.normal === 'string' && term.normal ? term.normal : raw;
-  const tags = Array.isArray(term.tags)
-    ? term.tags.filter((tag): tag is string => typeof tag === 'string')
-    : [];
-  const post = typeof term.post === 'string' ? term.post : '';
+  const lower = normal && !/[“‘"(\[{«)\]}»]/.test(normal)
+    ? cleanLower(normal)
+    : cleanLower(raw);
 
   return {
     text: raw,
-    lower: normal.toLowerCase(),
+    lower: lower || cleanLower(raw),
     start,
     end,
     post,
-    tags,
-    wordCount: Math.max(1, countWords(raw))
+    tags: [...new Set(tags)],
+    wordCount: Math.max(1, countWords(raw)),
+    role: 'other',
+    hasContractionVerb: false,
+    opensParen: /^[(\[{]/.test(raw),
+    closesParen: /[)\]}]$/.test(raw) || /[)\]}]/.test(post),
+    parenGroupId: -1,
+    mwuJoinNext: false
   };
 }
 
-function manualTokenize(text: string, offsetBase: number): Token[] {
-  const pattern = /[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g;
+function manualTokenize(text: string, offsetBase: number, fullSource: string): Token[] {
+  const pattern =
+    /(?:https?:\/\/|www\.)[^\s,;!?)\]}]+|(?:[A-Za-z]\.){2,}[A-Za-z]?|\d+(?:[.,]\d+)+|[A-Za-z0-9]+(?:['’/-][A-Za-z0-9]+)*/g;
   const tokens: Token[] = [];
   let match = pattern.exec(text);
 
   while (match !== null) {
-    const raw = match[0];
-    const start = offsetBase + match.index;
-    tokens.push({
-      text: raw,
-      lower: raw.toLowerCase(),
-      start,
-      end: start + raw.length,
-      post: '',
-      tags: [],
-      wordCount: Math.max(1, countWords(raw))
-    });
+    const rawStart = offsetBase + match.index;
+    const floor = tokens.length > 0 ? tokens[tokens.length - 1].end : offsetBase;
+    const start = adjustLeadingStart(fullSource, rawStart, floor);
+    const end = offsetBase + match.index + match[0].length;
+    tokens.push(makeToken(fullSource, start, end, '', []));
     match = pattern.exec(text);
   }
 
   for (let index = 0; index < tokens.length - 1; index += 1) {
-    const gapStart = tokens[index].end - offsetBase;
-    const gapEnd = tokens[index + 1].start - offsetBase;
-    tokens[index].post = text.slice(gapStart, gapEnd);
+    tokens[index].post = fullSource.slice(tokens[index].end, tokens[index + 1].start);
+  }
+  if (tokens.length > 0) {
+    const last = tokens[tokens.length - 1];
+    const trailingEnd = extendEndOverTrailingPunctuation(fullSource, last.end);
+    last.post = fullSource.slice(last.end, trailingEnd);
   }
 
   return tokens;
+}
+
+function mergeHyphenatedTokens(tokens: Token[], source: string): Token[] {
+  if (tokens.length < 2) return tokens;
+
+  const merged: Token[] = [tokens[0]];
+  for (let index = 1; index < tokens.length; index += 1) {
+    const prev = merged[merged.length - 1];
+    const curr = tokens[index];
+
+    if (curr.start === prev.end + 1 && source[prev.end] === '-') {
+      const combined = makeToken(source, prev.start, curr.end, curr.post, curr.tags);
+      combined.hasContractionVerb = prev.hasContractionVerb || curr.hasContractionVerb;
+      combined.opensParen = prev.opensParen;
+      combined.closesParen = curr.closesParen;
+      merged[merged.length - 1] = combined;
+      continue;
+    }
+
+    merged.push(curr);
+  }
+  return merged;
 }
 
 function dedupeTokens(tokens: Token[]): Token[] {
@@ -327,173 +658,562 @@ function tokenizeSentences(text: string): Token[][] {
     const terms = Array.isArray(sentence.terms)
       ? (sentence.terms as CompromiseTerm[])
       : [];
-    const tokens = terms
-      .map((term) => termToToken(term, text))
-      .filter((token): token is Token => token !== null);
+    const tokens: Token[] = [];
+
+    for (const term of terms) {
+      const termText = typeof term.text === 'string' ? term.text : '';
+      const termPost = typeof term.post === 'string' ? term.post : '';
+      const termTags = Array.isArray(term.tags)
+        ? term.tags.filter((tag): tag is string => typeof tag === 'string')
+        : [];
+
+      // Compromise emits zero-length phantom terms for contractions ("It's" -> "It's" + "").
+      // Merge their verb/negation tags and trailing punctuation back onto the previous token.
+      if (termText.length === 0) {
+        const prev = tokens[tokens.length - 1];
+        if (prev) {
+          for (const tag of termTags) {
+            if (!prev.tags.includes(tag)) prev.tags.push(tag);
+          }
+          if (termTags.some((t) => t === 'Verb' || t === 'Auxiliary' || t === 'Copula')) {
+            prev.hasContractionVerb = true;
+          }
+          if (termPost) prev.post += termPost;
+        }
+        continue;
+      }
+
+      const rawStart = typeof term.offset?.start === 'number' ? term.offset.start : -1;
+      const length = typeof term.offset?.length === 'number' ? term.offset.length : -1;
+      if (rawStart < 0 || length <= 0 || rawStart >= text.length) continue;
+
+      const end = Math.min(text.length, rawStart + length);
+      if (end <= rawStart) continue;
+
+      const rawSlice = text.slice(rawStart, end);
+      if (!/[A-Za-z0-9]/.test(rawSlice)) continue;
+
+      const floor = tokens.length > 0 ? tokens[tokens.length - 1].end : 0;
+      const start = adjustLeadingStart(text, rawStart, floor);
+      const normal = typeof term.normal === 'string' && term.normal ? term.normal : undefined;
+
+      tokens.push(makeToken(text, start, end, termPost, termTags, normal));
+    }
 
     if (tokens.length > 0) {
-      sentences.push(dedupeTokens(tokens));
+      sentences.push(mergeHyphenatedTokens(dedupeTokens(tokens), text));
       continue;
     }
 
     if (typeof sentence.text === 'string' && sentence.text.trim().length > 0) {
       const base = typeof sentence.offset?.start === 'number' ? sentence.offset.start : 0;
-      const manual = manualTokenize(sentence.text, base);
+      const manual = manualTokenize(sentence.text, base, text);
       if (manual.length > 0) sentences.push(manual);
     }
   }
 
   if (sentences.length === 0) {
-    const manual = manualTokenize(text, 0);
+    const manual = manualTokenize(text, 0, text);
     if (manual.length > 0) sentences.push(manual);
   }
 
   return sentences;
 }
 
-function shouldBreakBefore(current: Token[], token: Token, previous: Token | undefined): boolean {
-  if (current.length === 0) return false;
+function classifyBaseRole(token: Token): Role {
+  const lower = token.lower;
 
-  // A comma/semicolon/colon/dash closes the current phrase.
-  if (previous && /[,;:—–]/.test(previous.post)) return true;
+  if (NEGATIONS.has(lower)) return 'neg';
+  if (AUXILIARIES.has(lower)) return 'aux';
+  if (DETERMINERS.has(lower)) return 'det';
+  if (PRONOUNS.has(lower)) return 'pronoun';
+  if (COORDINATORS.has(lower)) return 'coord';
+  if (SUBORDINATORS.has(lower)) return 'subord';
+  if (CORE_PREPOSITIONS.has(lower)) return 'prep';
 
-  const words = wordCountOf(current);
+  if (hasTag(token, 'Auxiliary') || hasTag(token, 'Copula')) return 'aux';
+  if (hasTag(token, 'Determiner')) return 'det';
+  if (hasTag(token, 'Pronoun')) return 'pronoun';
+  if (hasTag(token, 'Preposition')) return 'prep';
+  if (hasTag(token, 'Particle')) return 'particle';
+  if (hasTag(token, 'Adverb')) return 'adv';
+  if (hasTag(token, 'Gerund') || hasTag(token, 'Participle')) return 'participle';
+  if (hasTag(token, 'Verb')) return 'verb';
+  if (hasTag(token, 'Adjective')) return 'adj';
+  if (hasTag(token, 'Noun') || hasTag(token, 'Value')) return 'noun';
 
-  if (isSubordinator(token) && words >= 2) return true;
-  if (isCoordinator(token) && words >= 2) return true;
-  if (isPreposition(token) && words >= 2) return true;
+  return 'other';
+}
 
-  // Subject pronouns usually start a new clause after an introductory phrase.
-  if (isPronoun(token) && !currentHasVerb(current) && words >= 2) return true;
+function enrichTokens(tokens: Token[]): void {
+  for (const token of tokens) {
+    token.role = classifyBaseRole(token);
+  }
 
-  // Start the predicate as its own unit when it follows a subject phrase.
-  if (isPredicateVerb(token) && !currentHasVerb(current) && words >= 2) return true;
+  // Pass 1: Contextual disambiguation.
+  for (let i = 0; i < tokens.length; i += 1) {
+    const curr = tokens[i];
+    const prev = tokens[i - 1];
+    const next = tokens[i + 1];
+
+    // Disambiguate "to": infinitive marker vs preposition.
+    if (curr.lower === 'to') {
+      const nextIsBaseVerb =
+        next !== undefined &&
+        (BASE_VERBS_AFTER_TO.has(next.lower) ||
+          hasTag(next, 'Infinitive') ||
+          (hasTag(next, 'Verb') &&
+            !hasTag(next, 'Gerund') &&
+            !hasTag(next, 'PastTense') &&
+            !DETERMINERS.has(next.lower) &&
+            !PRONOUNS.has(next.lower)));
+      curr.role = nextIsBaseVerb ? 'inf-to' : 'prep';
+      continue;
+    }
+
+    // Disambiguate "that": determiner ("that book") vs relative/complementizer ("results that surprised").
+    if (curr.lower === 'that') {
+      if (
+        !prev ||
+        prev.role === 'prep' ||
+        COMMA_PUNCT.test(prev.post) ||
+        STRONG_PUNCT.test(prev.post)
+      ) {
+        if (next && (next.role === 'noun' || next.role === 'adj' || next.role === 'aux')) {
+          curr.role = 'det';
+        } else {
+          curr.role = 'subord';
+        }
+      } else if (
+        prev.role === 'noun' ||
+        prev.role === 'pronoun' ||
+        prev.role === 'verb' ||
+        CLAUSE_TAKING_VERBS.has(prev.lower)
+      ) {
+        if (
+          next &&
+          (next.role === 'pronoun' ||
+            next.role === 'verb' ||
+            next.role === 'aux' ||
+            next.role === 'det' ||
+            next.role === 'adv' ||
+            hasTag(next, 'Value') ||
+            hasTag(next, 'ProperNoun'))
+        ) {
+          curr.role = 'subord';
+        } else {
+          curr.role = 'det';
+        }
+      } else {
+        curr.role = 'det';
+      }
+      continue;
+    }
+
+    // "as" and "like" act as prepositions/subordinators in reading phrases ("as one unit", "like a sequence").
+    if (curr.lower === 'as') {
+      curr.role = next && (SUBJECT_PRONOUNS.has(next.lower) || next.role === 'det') ? 'subord' : 'prep';
+      continue;
+    }
+    if (curr.lower === 'like' && prev && (prev.role === 'verb' || prev.role === 'noun' || COMMA_PUNCT.test(prev.post))) {
+      curr.role = 'prep';
+      continue;
+    }
+
+    // Phrasal verb particles ("give up", "look forward", "carry out").
+    if (
+      PARTICLES.has(curr.lower) &&
+      prev &&
+      (prev.role === 'verb' || prev.role === 'participle' || hasTag(prev, 'PhrasalVerb'))
+    ) {
+      if (
+        !next ||
+        next.role === 'det' ||
+        next.role === 'pronoun' ||
+        next.role === 'prep' ||
+        next.role === 'inf-to' ||
+        next.role === 'coord' ||
+        next.role === 'subord' ||
+        COMMA_PUNCT.test(curr.post) ||
+        STRONG_PUNCT.test(curr.post)
+      ) {
+        curr.role = 'particle';
+        continue;
+      }
+    }
+
+    // Fix common compromise verb mis-taggings ("still produced results", "server ... handles millions").
+    if (curr.role !== 'verb' && curr.role !== 'aux') {
+      const looksMisTaggedVerb =
+        COMMON_AMBIGUOUS_FINITE_VERBS.has(curr.lower) ||
+        (hasTag(curr, 'Adjective') && /ed$/.test(curr.lower) && prev?.role === 'adv');
+
+      const blockedByNounLead =
+        prev !== undefined &&
+        (prev.role === 'det' ||
+          prev.role === 'prep' ||
+          prev.role === 'inf-to' ||
+          hasTag(prev, 'Possessive'));
+
+      const precededBySubjectCue =
+        prev !== undefined &&
+        (prev.role === 'adv' ||
+          prev.role === 'noun' ||
+          prev.role === 'pronoun' ||
+          prev.closesParen);
+
+      const followedByObjectOrComplement =
+        next !== undefined &&
+        (next.role === 'det' ||
+          next.role === 'noun' ||
+          next.role === 'pronoun' ||
+          next.role === 'adj' ||
+          next.role === 'prep' ||
+          next.role === 'inf-to' ||
+          next.role === 'adv');
+
+      if (looksMisTaggedVerb && !blockedByNounLead && precededBySubjectCue && followedByObjectOrComplement) {
+        curr.role = 'verb';
+      }
+    }
+
+    // Prevent false finite-verb triggers when a token is after a determiner/preposition/possessive.
+    if (
+      curr.role === 'verb' &&
+      prev &&
+      (prev.role === 'det' || prev.role === 'prep' || hasTag(prev, 'Possessive')) &&
+      !curr.hasContractionVerb
+    ) {
+      curr.role = 'noun';
+    }
+
+    // Prevent adverb + noun-like word after copula ("is approximately pi") from looking like a finite verb.
+    if (
+      curr.role === 'verb' &&
+      prev?.role === 'adv' &&
+      tokens[i - 2]?.role === 'aux' &&
+      !hasTag(curr, 'PastTense') &&
+      !hasTag(curr, 'Gerund') &&
+      !hasTag(curr, 'Participle')
+    ) {
+      curr.role = 'noun';
+    }
+  }
+
+  // Pass 2: Mark balanced parenthetical groups.
+  const parenStack: number[] = [];
+  let nextParenId = 1;
+  for (const token of tokens) {
+    if (token.opensParen) {
+      parenStack.push(nextParenId);
+      nextParenId += 1;
+    }
+    if (parenStack.length > 0) {
+      token.parenGroupId = parenStack[parenStack.length - 1];
+    }
+    if (token.closesParen && parenStack.length > 0) {
+      parenStack.pop();
+    }
+  }
+
+  // Pass 3: Mark cohesive multi-word connectors ("in order to", "instead of", "rather than", ...).
+  for (let i = 0; i < tokens.length; i += 1) {
+    for (const phrase of MULTIWORD_CONNECTORS) {
+      if (i + phrase.length > tokens.length) continue;
+      let matches = true;
+      for (let offset = 0; offset < phrase.length; offset += 1) {
+        const tok = tokens[i + offset];
+        if (tok.lower !== phrase[offset]) {
+          matches = false;
+          break;
+        }
+        if (offset < phrase.length - 1 && (COMMA_PUNCT.test(tok.post) || STRONG_PUNCT.test(tok.post))) {
+          matches = false;
+          break;
+        }
+      }
+      if (matches) {
+        for (let offset = 0; offset < phrase.length - 1; offset += 1) {
+          tokens[i + offset].mwuJoinNext = true;
+        }
+        if (phrase[phrase.length - 1] === 'to' && tokens[i + phrase.length]?.role === 'verb') {
+          tokens[i + phrase.length - 1].role = 'inf-to';
+        }
+        break;
+      }
+    }
+  }
+}
+
+function isSimplePairedCoordination(tokens: Token[], index: number): boolean {
+  const prev = tokens[index - 1];
+  const next = tokens[index + 1];
+  if (!prev || !next) return false;
+  if (COMMA_PUNCT.test(prev.post) || STRONG_PUNCT.test(prev.post)) return false;
+
+  const sameShortNp =
+    (prev.role === 'noun' || prev.role === 'adj') &&
+    (next.role === 'noun' || next.role === 'adj' || next.role === 'det');
+  if (!sameShortNp) return false;
+
+  const afterNext = tokens[index + 2];
+  // "John and Mary bought..." -> paired subject NP;
+  // "...list and becomes a shape" -> VP coordination (next is verb, handled above).
+  return !afterNext || afterNext.role !== 'prep';
+}
+
+function isSubstantialSubjectBeforeVerb(tokens: Token[], breakIndex: number): boolean {
+  if (breakIndex < 2) return false;
+  const prev = tokens[breakIndex - 1];
+  const next = tokens[breakIndex];
+
+  if (next.role !== 'verb' && next.role !== 'aux') return false;
+  if (prev.role === 'aux' || prev.role === 'neg' || prev.role === 'inf-to' || prev.role === 'adv') {
+    return false;
+  }
+
+  // Look back inside the local clause since last punctuation/subordinator/coordinator.
+  let spanStart = breakIndex - 1;
+  let wordsInSpan = 0;
+  let containsVerb = false;
+  while (spanStart >= 0) {
+    const tok = tokens[spanStart];
+    if (
+      spanStart < breakIndex - 1 &&
+      (COMMA_PUNCT.test(tok.post) ||
+        STRONG_PUNCT.test(tok.post) ||
+        tok.role === 'subord' ||
+        tok.role === 'coord')
+    ) {
+      spanStart += 1;
+      break;
+    }
+    wordsInSpan += tok.wordCount;
+    if (tok.role === 'verb' || tok.role === 'aux' || tok.hasContractionVerb) {
+      containsVerb = true;
+    }
+    if (spanStart === 0) break;
+    spanStart -= 1;
+  }
+
+  // Example: "The system (running on port 8080) | handles..." or
+  // "The system built by the team last year | handles..."
+  if (prev.closesParen && wordsInSpan >= 2) return true;
+
+  // Example: "The quick brown fox | jumps...", "The researchers | published..."
+  if (!containsVerb && wordsInSpan >= 2) {
+    // Keep 1-2 word pronoun subjects ("he", "she", "it", "Because it", "that I") glued to their verb.
+    const first = tokens[spanStart];
+    if (
+      prev.role === 'pronoun' ||
+      (first?.role === 'subord' && wordsInSpan <= 2)
+    ) {
+      return false;
+    }
+    return prev.role === 'noun' || prev.role === 'other';
+  }
+
+  // Embedded relative/participle clause ended on a noun right before the main verb.
+  if (containsVerb && wordsInSpan >= 5 && prev.role === 'noun') {
+    return true;
+  }
 
   return false;
 }
 
-function segmentSentence(tokens: Token[]): TokenChunk[] {
-  const chunks: TokenChunk[] = [];
-  let current: Token[] = [];
+/**
+ * Computes the cost of placing a chunk break right BEFORE `tokens[index]`.
+ * Negative cost means a natural syntactic boundary; positive cost means splitting
+ * here would sever a tight grammatical dependency.
+ */
+function boundaryBreakCost(tokens: Token[], index: number, profile: Profile): number {
+  const prev = tokens[index - 1];
+  const next = tokens[index];
+  let cost = 0;
 
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (shouldBreakBefore(current, token, tokens[index - 1])) {
-      chunks.push(makeChunk(current));
-      current = [];
-    }
-    current.push(token);
+  // 1. Hard multi-word connectors ("in order to", "rather than").
+  if (prev.mwuJoinNext) return 90;
+
+  // 2. Strong punctuation always wants to close the phrase.
+  if (STRONG_PUNCT.test(prev.post)) cost -= profile.strongPunctBonus;
+  else if (COMMA_PUNCT.test(prev.post)) cost -= profile.commaBreakBonus;
+
+  // 3. Parenthetical cohesion: keep short parentheticals intact and break around them.
+  if (prev.parenGroupId > 0 && prev.parenGroupId === next.parenGroupId) {
+    cost += 26;
+  } else if (prev.parenGroupId !== next.parenGroupId) {
+    if (next.opensParen || prev.closesParen) cost -= 14;
   }
 
-  if (current.length > 0) chunks.push(makeChunk(current));
-  return chunks;
-}
+  // 4. Strong penalties for breaking tight intra-phrase dependencies.
+  if (prev.role === 'det' || hasTag(prev, 'Possessive')) cost += 30;
+  if (prev.role === 'prep') cost += 26;
+  if (prev.role === 'inf-to') cost += 28;
+  if (prev.role === 'subord') cost += 26;
+  if (prev.role === 'coord') cost += 24;
 
-function chooseSplitIndex(tokens: Token[], profile: Profile): number {
-  let bestIndex = Math.max(1, Math.floor(tokens.length / 2));
-  let bestScore = Number.NEGATIVE_INFINITY;
-
-  for (let index = 1; index < tokens.length; index += 1) {
-    const left = tokens.slice(0, index);
-    const right = tokens.slice(index);
-    const leftWords = wordCountOf(left);
-    const rightWords = wordCountOf(right);
-    const previous = tokens[index - 1];
-    const next = tokens[index];
-
-    let score = -Math.abs(index - tokens.length / 2) * 0.4;
-
-    if (/[,;:—–]/.test(previous.post)) score += 4;
-    if (isPreposition(next)) score += 3;
-    if (isSubordinator(next) || isCoordinator(next)) score += 3;
-    if (isPronoun(next)) score += 2;
-    if (isPredicateVerb(next) && !currentHasVerb(left)) score += 2;
-
-    if (isDeterminer(previous)) score -= 3;
-    if (isAdjective(previous) && isNoun(next)) score -= 2;
-    if (index === 1 && isFunctionWord(tokens[0])) score -= 2;
-
-    if (leftWords >= profile.min && rightWords >= profile.min) score += 2;
-    if (leftWords < profile.min && tokens.length >= profile.min * 2) score -= 3;
-    if (rightWords < profile.min && tokens.length >= profile.min * 2) score -= 3;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestIndex = index;
-    }
+  if (
+    (prev.role === 'aux' || prev.role === 'neg') &&
+    (next.role === 'verb' || next.role === 'aux' || next.role === 'participle' || next.role === 'neg' || next.role === 'adv')
+  ) {
+    cost += 24;
   }
 
-  return bestIndex;
-}
-
-function splitOversized(chunks: TokenChunk[], profile: Profile): TokenChunk[] {
-  const result: TokenChunk[] = [];
-  const queue = [...chunks];
-
-  while (queue.length > 0) {
-    const chunk = queue.shift();
-    if (!chunk) break;
-
-    if (chunk.wordCount <= profile.max || chunk.tokens.length < 2) {
-      result.push(chunk);
-      continue;
-    }
-
-    const splitIndex = chooseSplitIndex(chunk.tokens, profile);
-    if (splitIndex <= 0 || splitIndex >= chunk.tokens.length) {
-      result.push(chunk);
-      continue;
-    }
-
-    queue.unshift(
-      makeChunk(chunk.tokens.slice(0, splitIndex)),
-      makeChunk(chunk.tokens.slice(splitIndex))
-    );
+  if ((prev.role === 'verb' || prev.role === 'participle') && next.role === 'particle') {
+    cost += 28;
   }
 
-  return result;
+  if (
+    prev.role === 'adv' &&
+    (next.role === 'adj' || next.role === 'adv' || next.role === 'verb' || next.role === 'participle' || next.role === 'neg')
+  ) {
+    cost += 16;
+  }
+
+  if (prev.role === 'adj' && (next.role === 'noun' || next.role === 'adj')) {
+    cost += 20;
+  }
+
+  // Compound nouns ("research team", "eye movements", "word boundaries").
+  if (prev.role === 'noun' && next.role === 'noun' && !COMMA_PUNCT.test(prev.post) && !STRONG_PUNCT.test(prev.post)) {
+    cost += 14;
+  }
+
+  // Keep short pronoun subjects attached to their predicate ("it rained", "that I bought").
+  if (
+    prev.role === 'pronoun' &&
+    (next.role === 'verb' || next.role === 'aux') &&
+    !COMMA_PUNCT.test(prev.post)
+  ) {
+    cost += 18;
+  }
+
+  // Keep "John and Mary" together when not coordinating clauses or long lists.
+  if (next.role === 'coord' && isSimplePairedCoordination(tokens, index)) {
+    cost += 12;
+  }
+
+  // 5. Natural phrase-opening rewards.
+  if (next.role === 'subord') {
+    cost -= next.lower === 'that' ? 11 : 16;
+  }
+
+  if (next.role === 'coord' && !isSimplePairedCoordination(tokens, index)) {
+    cost -= 12;
+  }
+
+  if (next.role === 'prep' && !prev.mwuJoinNext && prev.role !== 'prep') {
+    // Slightly smaller reward immediately after a verb ("jumps over") than after NP/noun.
+    cost -= prev.role === 'verb' ? 7 : 11;
+  }
+
+  if (next.role === 'inf-to' && prev.role !== 'aux') {
+    cost -= 10;
+  }
+
+  if (isSubstantialSubjectBeforeVerb(tokens, index)) {
+    cost -= 12;
+  }
+
+  if (next.role === 'participle' && prev.role === 'noun' && !COMMA_PUNCT.test(prev.post)) {
+    const afterNext = tokens[index + 1];
+    cost -= afterNext && (afterNext.role === 'prep' || afterNext.role === 'inf-to') ? 14 : 7;
+  }
+
+  // Slight preference against stranding a single function word at the very start of a sentence.
+  if (index === 1 && (prev.role === 'det' || prev.role === 'prep' || prev.role === 'subord')) {
+    cost += 12;
+  }
+
+  return cost;
 }
 
-function mergeUndersized(chunks: TokenChunk[], profile: Profile): TokenChunk[] {
-  const list = [...chunks];
-  let changed = true;
-  let guard = 0;
+function lengthCost(words: number, profile: Profile, isSingleToken: boolean, singleTokenBoundary: boolean): number {
+  if (words > profile.max) {
+    return isSingleToken ? 40 : Number.POSITIVE_INFINITY;
+  }
 
-  while (changed && guard < 2000) {
-    changed = false;
-    guard += 1;
+  if (words === 1) {
+    // Allow isolated 1-word clauses ("Nothing!", "Wait—") bounded by sentence/strong punctuation,
+    // while discouraging lone 1-word list items separated only by commas ("apples, | oranges, | and bananas").
+    return singleTokenBoundary ? 10 : 30;
+  }
 
-    for (let index = 0; index < list.length; index += 1) {
-      const chunk = list[index];
-      if (chunk.wordCount >= profile.min || chunk.tokens.length === 0) continue;
+  if (words < profile.min) {
+    return (profile.min - words) * 6.5;
+  }
 
-      const right = list[index + 1];
-      if (right && chunk.wordCount + right.wordCount <= profile.max) {
-        list.splice(index, 2, makeChunk([...chunk.tokens, ...right.tokens]));
-        changed = true;
-        break;
+  const diff = words - profile.ideal;
+  return diff * diff * 0.45;
+}
+
+function segmentWithDP(tokens: Token[], profile: Profile): Token[][] {
+  const n = tokens.length;
+  if (n === 0) return [];
+  if (n === 1) return [tokens];
+
+  const prefixWords = new Array<number>(n + 1).fill(0);
+  for (let i = 0; i < n; i += 1) {
+    prefixWords[i + 1] = prefixWords[i] + tokens[i].wordCount;
+  }
+
+  const breakCosts = new Array<number>(n + 1).fill(0);
+  for (let i = 1; i < n; i += 1) {
+    breakCosts[i] = boundaryBreakCost(tokens, i, profile);
+  }
+
+  const dp = new Array<number>(n + 1).fill(Number.POSITIVE_INFINITY);
+  const back = new Array<number>(n + 1).fill(0);
+  dp[0] = 0;
+
+  for (let end = 1; end <= n; end += 1) {
+    for (let start = end - 1; start >= 0; start -= 1) {
+      const words = prefixWords[end] - prefixWords[start];
+      const isSingleToken = end - start === 1;
+      if (words > profile.max && !isSingleToken) break;
+
+      const singleBoundary =
+        isSingleToken &&
+        ((start === 0 || STRONG_PUNCT.test(tokens[start - 1].post)) &&
+          (end === n || STRONG_PUNCT.test(tokens[end - 1].post)));
+
+      const spanCost = lengthCost(words, profile, isSingleToken, singleBoundary);
+      if (!Number.isFinite(spanCost)) continue;
+
+      const splitCost = start > 0 ? breakCosts[start] : 0;
+      const total = dp[start] + splitCost + spanCost;
+
+      if (total < dp[end]) {
+        dp[end] = total;
+        back[end] = start;
       }
-
-      const left = list[index - 1];
-      if (left && chunk.wordCount + left.wordCount <= profile.max) {
-        list.splice(index - 1, 2, makeChunk([...left.tokens, ...chunk.tokens]));
-        changed = true;
-        break;
-      }
     }
   }
 
-  return list;
+  // Defensive fallback if no path was finite (should not happen because single-token spans are finite).
+  if (!Number.isFinite(dp[n])) {
+    return tokens.map((token) => [token]);
+  }
+
+  const groups: Token[][] = [];
+  let cursor = n;
+  while (cursor > 0) {
+    const prev = back[cursor];
+    groups.push(tokens.slice(prev, cursor));
+    cursor = prev;
+  }
+  groups.reverse();
+  return groups;
 }
 
-function toTextChunks(source: string, chunks: TokenChunk[]): TextChunk[] {
+function toTextChunks(source: string, groups: Token[][]): TextChunk[] {
   const result: TextChunk[] = [];
 
-  for (const chunk of chunks) {
-    if (chunk.tokens.length === 0) continue;
+  for (const group of groups) {
+    if (group.length === 0) continue;
 
-    const start = chunk.tokens[0].start;
-    const rawEnd = chunk.tokens[chunk.tokens.length - 1].end;
+    const start = group[0].start;
+    const rawEnd = group[group.length - 1].end;
     const end = extendEndOverTrailingPunctuation(source, rawEnd);
     if (end <= start) continue;
 
@@ -513,15 +1233,14 @@ function toTextChunks(source: string, chunks: TokenChunk[]): TextChunk[] {
 }
 
 /**
- * Offline chunker powered by compromise's part-of-speech tagging plus
- * deterministic phrase-boundary rules. It is fast, private, and used as the
- * graceful fallback whenever an external engine fails.
+ * Offline syntactic chunker powered by compromise's POS tagger/lexicon,
+ * contextual disambiguation rules, and 1D dynamic-programming phrase segmentation.
  */
 export class LocalRuleChunker implements IChunkerEngine {
   readonly id = 'local-rule';
   readonly name = 'Local rule engine';
   readonly description =
-    'Offline compromise.js syntactic chunking. Fast, private, and always available.';
+    'Offline compromise.js syntactic chunking with boundary scoring. Fast, private, and always available.';
 
   async chunk(text: string, options: ChunkOptions): Promise<TextChunk[]> {
     if (!text || text.trim().length === 0) return [];
@@ -531,9 +1250,9 @@ export class LocalRuleChunker implements IChunkerEngine {
     const output: TextChunk[] = [];
 
     for (const tokens of sentences) {
-      const base = segmentSentence(tokens);
-      const sized = mergeUndersized(splitOversized(base, profile), profile);
-      output.push(...toTextChunks(text, sized));
+      enrichTokens(tokens);
+      const groups = segmentWithDP(tokens, profile);
+      output.push(...toTextChunks(text, groups));
     }
 
     return output;

@@ -1,6 +1,10 @@
-const WORD_PATTERN = /[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g;
+const WORD_PATTERN =
+  /(?:https?:\/\/|www\.)[^\s,;!?)\]}]+|(?:[A-Za-z]\.){2,}[A-Za-z]?|\d+(?:[.,]\d+)+|[A-Za-z0-9]+(?:['’/-][A-Za-z0-9]+)*/g;
 
-/** Counts English-like words (contractions and hyphenated compounds count once). */
+/**
+ * Counts English-like reading units (contractions, hyphenated compounds,
+ * decimals/comma numbers, dotted acronyms, and URLs each count as one unit).
+ */
 export function countWords(text: string): number {
   const matches = text.match(WORD_PATTERN);
   return matches ? matches.length : 0;
@@ -14,7 +18,7 @@ export function extendEndOverTrailingPunctuation(text: string, end: number): num
   let cursor = Math.min(end, text.length);
   while (cursor < text.length) {
     const char = text[cursor];
-    if (!/[.,;:!?'"”’»)\]—–]/.test(char)) break;
+    if (!/[.,;:!?'"”’»)\]}…—–]/.test(char)) break;
     cursor += 1;
   }
   return cursor;
