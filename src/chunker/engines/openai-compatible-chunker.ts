@@ -10,7 +10,7 @@ import {
 
 const CACHE_CAPACITY = 200;
 const MAX_INPUT_CHARS = 6000;
-const MIN_COVERAGE_RATIO = 0.5;
+const MIN_COVERAGE_RATIO = 0.8;
 
 const GRANULARITY_INSTRUCTION: Record<Granularity, string> = {
   short: 'Each chunk should contain about 2-4 words.',
@@ -131,23 +131,64 @@ function extractChunkStrings(raw: string): string[] {
   return chunks;
 }
 
+function hasWordBoundaries(source: string, start: number, end: number, piece: string): boolean {
+  if (/[A-Za-z0-9]$/.test(piece) && end < source.length && /[A-Za-z0-9]/.test(source[end])) {
+    return false;
+  }
+  if (/^[A-Za-z0-9]/.test(piece) && start > 0 && /[A-Za-z0-9]/.test(source[start - 1])) {
+    return false;
+  }
+  return true;
+}
+
+function findBoundarySafeMatch(
+  haystack: string,
+  needle: string,
+  fromIndex: number,
+  originalSource: string
+): number {
+  let cursor = fromIndex;
+  while (cursor < haystack.length) {
+    const index = haystack.indexOf(needle, cursor);
+    if (index < 0) return -1;
+    if (hasWordBoundaries(originalSource, index, index + needle.length, needle)) {
+      return index;
+    }
+    cursor = index + 1;
+  }
+  return -1;
+}
+
+function buildFlexiblePattern(piece: string): RegExp {
+  const escaped = escapeRegExp(piece)
+    .replace(/\s+/g, '\\s+')
+    .replace(/['’‘]/g, "['’‘]")
+    .replace(/["“”]/g, '["“”]')
+    .replace(/[-—–]/g, '[-—–]');
+
+  const prefix = /^[A-Za-z0-9]/.test(piece) ? '(?<![A-Za-z0-9])' : '';
+  const suffix = /[A-Za-z0-9]$/.test(piece) ? '(?![A-Za-z0-9])' : '';
+  return new RegExp(`${prefix}${escaped}${suffix}`, 'i');
+}
+
 function mapChunksToOffsets(source: string, pieces: string[]): TextChunk[] {
   let cursor = 0;
   const result: TextChunk[] = [];
+  const lowerSource = source.toLowerCase();
 
   for (const rawPiece of pieces) {
     const piece = rawPiece.trim();
     if (!piece) continue;
 
-    let index = source.indexOf(piece, cursor);
+    let index = findBoundarySafeMatch(source, piece, cursor, source);
     let matchedLength = piece.length;
 
     if (index < 0) {
-      index = source.toLowerCase().indexOf(piece.toLowerCase(), cursor);
+      index = findBoundarySafeMatch(lowerSource, piece.toLowerCase(), cursor, source);
     }
 
     if (index < 0) {
-      const pattern = new RegExp(escapeRegExp(piece).replace(/\s+/g, '\\s+'), 'i');
+      const pattern = buildFlexiblePattern(piece);
       const windowText = source.slice(cursor);
       const match = pattern.exec(windowText);
       if (match) {
@@ -251,7 +292,7 @@ export class OpenAICompatibleChunker implements IChunkerEngine {
         messages: [{ role: 'user', content: 'Reply with the single word "ok".' }],
         timeoutMs: Math.min(this.config.timeoutMs ?? 8000, 10000),
         temperature: 0,
-        maxTokens: 8
+        maxTokens: 32
       });
       const reply = content.trim();
       return {

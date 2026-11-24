@@ -1,6 +1,8 @@
 import {
   fetchChatCompletion,
   parseChatCompletionRequest,
+  parseProxyCompletionRequest,
+  type ChatCompletionRequest,
   type CompletionResponse
 } from '../chunker/engines/openai-transport';
 import { toErrorMessage } from '../chunker/utils/text';
@@ -62,13 +64,30 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
 });
 
 async function handleCompletion(request: unknown): Promise<CompletionResponse> {
-  const parsed = parseChatCompletionRequest(request);
-  if (!parsed) {
+  let resolved: ChatCompletionRequest | null = null;
+
+  const proxy = parseProxyCompletionRequest(request);
+  if (proxy) {
+    const settings = await getSettings();
+    resolved = {
+      baseUrl: settings.openAIConfig.baseUrl,
+      apiKey: settings.openAIConfig.apiKey,
+      model: settings.openAIConfig.model,
+      messages: proxy.messages,
+      timeoutMs: proxy.timeoutMs ?? settings.openAIConfig.timeoutMs,
+      temperature: proxy.temperature,
+      maxTokens: proxy.maxTokens
+    };
+  } else {
+    resolved = parseChatCompletionRequest(request);
+  }
+
+  if (!resolved) {
     return { ok: false, error: 'Invalid completion request' };
   }
 
   try {
-    const content = await fetchChatCompletion(parsed);
+    const content = await fetchChatCompletion(resolved);
     return { ok: true, content };
   } catch (error) {
     return { ok: false, error: toErrorMessage(error) };

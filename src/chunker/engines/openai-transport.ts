@@ -17,6 +17,13 @@ export interface ChatCompletionRequest {
   maxTokens?: number;
 }
 
+export interface ProxyCompletionRequest {
+  messages: ChatMessage[];
+  timeoutMs?: number;
+  temperature?: number;
+  maxTokens?: number;
+}
+
 export type CompletionTransport = (request: ChatCompletionRequest) => Promise<string>;
 
 export interface CompletionSuccess {
@@ -75,9 +82,46 @@ function isAbortError(error: unknown): boolean {
   return isRecord(error) && error.name === 'AbortError';
 }
 
+function parseMessages(value: unknown): ChatMessage[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_MESSAGES) {
+    return null;
+  }
+
+  const parsedMessages: ChatMessage[] = [];
+  for (const message of value) {
+    if (!isRecord(message)) return null;
+    if (message.role !== 'system' && message.role !== 'user' && message.role !== 'assistant') {
+      return null;
+    }
+    if (typeof message.content !== 'string' || message.content.length > MAX_MESSAGE_CHARS) {
+      return null;
+    }
+    parsedMessages.push({ role: message.role, content: message.content });
+  }
+  return parsedMessages;
+}
+
 /**
- * Defensive parser for messages relayed from a content script through the
- * service worker. Only known fields are forwarded to fetch().
+ * Defensive parser for proxy completion requests sent by a content script.
+ * Connection details (baseUrl, apiKey, model) are resolved inside the service worker.
+ */
+export function parseProxyCompletionRequest(value: unknown): ProxyCompletionRequest | null {
+  if (!isRecord(value)) return null;
+  if ('baseUrl' in value || 'apiKey' in value) return null;
+
+  const parsedMessages = parseMessages(value.messages);
+  if (!parsedMessages) return null;
+
+  return {
+    messages: parsedMessages,
+    timeoutMs: typeof value.timeoutMs === 'number' ? value.timeoutMs : undefined,
+    temperature: typeof value.temperature === 'number' ? value.temperature : undefined,
+    maxTokens: typeof value.maxTokens === 'number' ? value.maxTokens : undefined
+  };
+}
+
+/**
+ * Defensive parser for full completion requests. Only known fields are forwarded to fetch().
  */
 export function parseChatCompletionRequest(value: unknown): ChatCompletionRequest | null {
   if (!isRecord(value)) return null;
@@ -89,21 +133,9 @@ export function parseChatCompletionRequest(value: unknown): ChatCompletionReques
   if (typeof model !== 'string' || model.trim().length === 0 || model.length > MAX_MODEL_CHARS) {
     return null;
   }
-  if (!Array.isArray(messages) || messages.length === 0 || messages.length > MAX_MESSAGES) {
-    return null;
-  }
 
-  const parsedMessages: ChatMessage[] = [];
-  for (const message of messages) {
-    if (!isRecord(message)) return null;
-    if (message.role !== 'system' && message.role !== 'user' && message.role !== 'assistant') {
-      return null;
-    }
-    if (typeof message.content !== 'string' || message.content.length > MAX_MESSAGE_CHARS) {
-      return null;
-    }
-    parsedMessages.push({ role: message.role, content: message.content });
-  }
+  const parsedMessages = parseMessages(messages);
+  if (!parsedMessages) return null;
 
   return {
     baseUrl,
@@ -151,6 +183,20 @@ async function readErrorBody(response: Response): Promise<string> {
   }
 }
 
+async function postCompletion(
+  url: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<Response> {
+  return fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal
+  });
+}
+
 /**
  * Performs one OpenAI-compatible chat completion. Runs in the extension
  * service worker or popup (never in the page) so host permissions bypass CORS.
@@ -176,12 +222,30 @@ export async function fetchChatCompletion(request: ChatCompletionRequest): Promi
   if (typeof request.maxTokens === 'number') body.max_tokens = request.maxTokens;
 
   try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal
-    });
+    let response = await postCompletion(url, headers, body, controller.signal);
+
+    // Retry once without temperature or with max_completion_tokens for reasoning/strict endpoints.
+    if (response.status === 400) {
+      const detail = await readErrorBody(response);
+      const retryBody: Record<string, unknown> = { ...body };
+      let shouldRetry = false;
+
+      if (/temperature/i.test(detail) && 'temperature' in retryBody) {
+        delete retryBody.temperature;
+        shouldRetry = true;
+      }
+      if (/max_tokens|max_completion_tokens/i.test(detail) && typeof request.maxTokens === 'number') {
+        delete retryBody.max_tokens;
+        retryBody.max_completion_tokens = request.maxTokens;
+        shouldRetry = true;
+      }
+
+      if (shouldRetry) {
+        response = await postCompletion(url, headers, retryBody, controller.signal);
+      } else {
+        throw new Error(`API request failed with HTTP 400${detail ? `: ${detail}` : ''}`);
+      }
+    }
 
     if (!response.ok) {
       const detail = await readErrorBody(response);
