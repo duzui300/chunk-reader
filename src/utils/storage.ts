@@ -15,6 +15,7 @@ const MAX_TIMEOUT_MS = 30000;
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
 let memorySettings: ExtensionSettings = cloneSettings(DEFAULT_SETTINGS);
+let saveQueue: Promise<ExtensionSettings> = Promise.resolve(cloneSettings(DEFAULT_SETTINGS));
 
 function cloneSettings(settings: ExtensionSettings): ExtensionSettings {
   return { ...settings, openAIConfig: { ...settings.openAIConfig } };
@@ -74,6 +75,10 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
       typeof input.spotlightMode === 'boolean'
         ? input.spotlightMode
         : DEFAULT_SETTINGS.spotlightMode,
+    hoverHighlight:
+      typeof input.hoverHighlight === 'boolean'
+        ? input.hoverHighlight
+        : DEFAULT_SETTINGS.hoverHighlight,
     keyboardNavigation:
       typeof input.keyboardNavigation === 'boolean'
         ? input.keyboardNavigation
@@ -112,7 +117,18 @@ export async function getSettings(): Promise<ExtensionSettings> {
   return cloneSettings(memorySettings);
 }
 
-export async function saveSettings(
+export function saveSettings(
+  patch: Partial<ExtensionSettings>
+): Promise<ExtensionSettings> {
+  const run = saveQueue.then(
+    () => performSaveSettings(patch),
+    () => performSaveSettings(patch)
+  );
+  saveQueue = run.catch(() => cloneSettings(memorySettings));
+  return run;
+}
+
+async function performSaveSettings(
   patch: Partial<ExtensionSettings>
 ): Promise<ExtensionSettings> {
   const current = await getSettings();

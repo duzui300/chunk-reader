@@ -84,6 +84,17 @@
               placeholder="gpt-4o-mini"
             />
           </label>
+          <label class="field">
+            <span class="field-label">Request timeout (ms)</span>
+            <input
+              id="timeout-ms"
+              type="number"
+              min="1000"
+              max="30000"
+              step="1000"
+              placeholder="8000"
+            />
+          </label>
           <p class="hint">
             Works with OpenAI, DeepSeek, Ollama, LM Studio, SiliconFlow, and similar endpoints.
             The key is stored only in <code>chrome.storage.local</code>.
@@ -146,8 +157,19 @@
 
         <label class="toggle-row">
           <span>
+            <strong>Hover highlight</strong>
+            <small>Highlight phrases automatically as the mouse moves.</small>
+          </span>
+          <span class="switch small">
+            <input id="hover-highlight" type="checkbox" aria-label="Hover highlight" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <span>
             <strong>Keyboard navigation</strong>
-            <small>Step to the next or previous chunk using arrow keys.</small>
+            <small>Step chunks with Arrow keys and toggle pacer with Space.</small>
           </span>
           <span class="switch small">
             <input

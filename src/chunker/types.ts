@@ -29,6 +29,7 @@ export interface ExtensionSettings {
   granularity: Granularity;
   themeColor: string;
   spotlightMode: boolean;
+  hoverHighlight: boolean;
   wpm: number;
   keyboardNavigation: boolean;
   openAIConfig: OpenAIConfig;
@@ -49,6 +50,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   granularity: 'standard',
   themeColor: '#ffe58f', // warm soft amber
   spotlightMode: false,
+  hoverHighlight: true,
   wpm: 250,
   keyboardNavigation: true,
   openAIConfig: {

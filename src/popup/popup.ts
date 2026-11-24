@@ -10,6 +10,7 @@ import {
   isEngineType,
   isGranularity,
   isHexColor,
+  normalizeSettings,
   saveSettings
 } from '../utils/storage';
 
@@ -32,12 +33,14 @@ const openAIPanel = byId<HTMLDivElement>('openai-panel');
 const baseUrlInput = byId<HTMLInputElement>('base-url');
 const apiKeyInput = byId<HTMLInputElement>('api-key');
 const modelInput = byId<HTMLInputElement>('model');
+const timeoutMsInput = byId<HTMLInputElement>('timeout-ms');
 const toggleKeyButton = byId<HTMLButtonElement>('toggle-key');
 const testButton = byId<HTMLButtonElement>('test-connection');
 const testResult = byId<HTMLParagraphElement>('test-result');
 const wpmInput = byId<HTMLInputElement>('wpm');
 const wpmValue = byId<HTMLOutputElement>('wpm-value');
 const spotlightInput = byId<HTMLInputElement>('spotlight');
+const hoverHighlightInput = byId<HTMLInputElement>('hover-highlight');
 const keyboardNavigationInput = byId<HTMLInputElement>('keyboard-navigation');
 const swatchButtons = [...document.querySelectorAll<HTMLButtonElement>('.swatch')];
 const saveState = byId<HTMLSpanElement>('save-state');
@@ -56,12 +59,18 @@ function setTestResult(message: string, tone: TestTone): void {
   testResult.dataset.tone = tone;
 }
 
+function readTimeoutMs(): number {
+  const parsed = Number(timeoutMsInput.value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return settings.openAIConfig.timeoutMs ?? 8000;
+  return Math.min(30000, Math.max(1000, Math.round(parsed)));
+}
+
 function readOpenAIConfig(): OpenAIConfig {
   return {
     baseUrl: baseUrlInput.value.trim(),
     apiKey: apiKeyInput.value,
     model: modelInput.value.trim(),
-    timeoutMs: settings.openAIConfig.timeoutMs
+    timeoutMs: readTimeoutMs()
   };
 }
 
@@ -87,13 +96,17 @@ function hydrate(): void {
   for (const input of engineInputs) input.checked = input.value === settings.engine;
   for (const input of granularityInputs) input.checked = input.value === settings.granularity;
 
-  baseUrlInput.value = settings.openAIConfig.baseUrl;
-  apiKeyInput.value = settings.openAIConfig.apiKey;
-  modelInput.value = settings.openAIConfig.model;
+  if (document.activeElement !== baseUrlInput) baseUrlInput.value = settings.openAIConfig.baseUrl;
+  if (document.activeElement !== apiKeyInput) apiKeyInput.value = settings.openAIConfig.apiKey;
+  if (document.activeElement !== modelInput) modelInput.value = settings.openAIConfig.model;
+  if (document.activeElement !== timeoutMsInput) {
+    timeoutMsInput.value = String(settings.openAIConfig.timeoutMs ?? 8000);
+  }
 
   wpmInput.value = String(settings.wpm);
   wpmValue.textContent = `${settings.wpm} WPM`;
   spotlightInput.checked = settings.spotlightMode;
+  hoverHighlightInput.checked = settings.hoverHighlight;
   keyboardNavigationInput.checked = settings.keyboardNavigation;
 
   renderSwatches(settings.themeColor);
@@ -131,6 +144,7 @@ async function flushSave(): Promise<void> {
   setSaveState('Saving…');
   try {
     settings = await saveSettings(patch);
+    hydrate();
     setSaveState('Saved');
   } catch (error) {
     setSaveState('Save failed');
@@ -187,6 +201,7 @@ function bindEvents(): void {
   baseUrlInput.addEventListener('input', onAIConfigInput);
   apiKeyInput.addEventListener('input', onAIConfigInput);
   modelInput.addEventListener('input', onAIConfigInput);
+  timeoutMsInput.addEventListener('input', onAIConfigInput);
 
   toggleKeyButton.addEventListener('click', () => {
     const show = apiKeyInput.type === 'password';
@@ -209,6 +224,10 @@ function bindEvents(): void {
     queueSave({ spotlightMode: spotlightInput.checked }, 0);
   });
 
+  hoverHighlightInput.addEventListener('change', () => {
+    queueSave({ hoverHighlight: hoverHighlightInput.checked }, 0);
+  });
+
   keyboardNavigationInput.addEventListener('change', () => {
     queueSave({ keyboardNavigation: keyboardNavigationInput.checked }, 0);
   });
@@ -229,6 +248,15 @@ async function init(): Promise<void> {
   hydrate();
   bindEvents();
   setSaveState('Saved');
+
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local' || !changes.settings) return;
+      if (Object.keys(pendingPatch).length > 0 || saveTimer !== null) return;
+      settings = normalizeSettings(changes.settings.newValue);
+      hydrate();
+    });
+  }
 }
 
 void init().catch((error: unknown) => {

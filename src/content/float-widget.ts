@@ -6,6 +6,7 @@ export interface FloatWidgetCallbacks {
   onTogglePacer: () => void;
   onWpmChange: (wpm: number) => void;
   onGranularityChange: (granularity: Granularity) => void;
+  onDisable?: () => void;
 }
 
 export interface FloatWidgetState {
@@ -149,8 +150,9 @@ const SHADOW_STYLES = `
     text-transform: uppercase;
     color: rgba(255, 255, 255, 0.6);
   }
-  .collapse { color: rgba(255, 255, 255, 0.45); font-size: 14px; }
-  .collapse:hover { color: #fff; }
+  .collapse, .close { color: rgba(255, 255, 255, 0.45); font-size: 14px; }
+  .collapse:hover, .close:hover { color: #fff; }
+  .close { font-size: 13px; width: 22px; height: 22px; }
   .mini-badge {
     display: inline-flex;
     align-items: center;
@@ -235,6 +237,9 @@ export class FloatWidget {
   private wpmValue: HTMLElement | null = null;
   private engineElement: HTMLElement | null = null;
   private engineLabelElement: HTMLElement | null = null;
+  private readonly handleWindowResize = (): void => {
+    this.clampPositionToViewport();
+  };
 
   constructor(initialState: FloatWidgetState, callbacks: FloatWidgetCallbacks) {
     this.state = { ...initialState };
@@ -251,6 +256,7 @@ export class FloatWidget {
     this.cacheElements();
     this.bindEvents();
     this.render();
+    window.addEventListener('resize', this.handleWindowResize, { passive: true });
   }
 
   mount(): void {
@@ -260,6 +266,7 @@ export class FloatWidget {
 
   show(): void {
     this.host.style.display = 'block';
+    this.clampPositionToViewport();
   }
 
   hide(): void {
@@ -267,6 +274,7 @@ export class FloatWidget {
   }
 
   destroy(): void {
+    window.removeEventListener('resize', this.handleWindowResize);
     this.host.remove();
   }
 
@@ -362,7 +370,10 @@ export class FloatWidget {
     const collapse = createButton('icon collapse', 'Minimize Chunk Reader', 'Minimize');
     collapse.textContent = '⌄';
 
-    pill.append(grip, play, speed, granularityGroup, engine, collapse);
+    const close = createButton('icon close', 'Turn off Chunk Reader', 'Turn off (Alt+C)');
+    close.textContent = '×';
+
+    pill.append(grip, play, speed, granularityGroup, engine, collapse, close);
 
     const miniBadge = createButton(
       'mini-badge',
@@ -390,30 +401,67 @@ export class FloatWidget {
   }
 
   private bindEvents(): void {
-    this.playButton?.addEventListener('click', () => this.callbacks.onTogglePacer());
+    const blurOnPointer = (event: MouseEvent, element: HTMLElement): void => {
+      if (event.detail > 0) element.blur();
+    };
+
+    this.playButton?.addEventListener('click', (event) => {
+      this.callbacks.onTogglePacer();
+      if (this.playButton) blurOnPointer(event, this.playButton);
+    });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-wpm]').forEach((button) => {
-      button.addEventListener('click', () => {
+      button.addEventListener('click', (event) => {
         const delta = Number.parseInt(button.dataset.wpm ?? '', 10);
         if (!Number.isFinite(delta)) return;
         this.callbacks.onWpmChange(clampWpm(this.state.wpm + delta));
+        blurOnPointer(event, button);
       });
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-granularity]').forEach((button) => {
-      button.addEventListener('click', () => {
+      button.addEventListener('click', (event) => {
         const value = button.dataset.granularity;
         if (isGranularity(value)) this.callbacks.onGranularityChange(value);
+        blurOnPointer(event, button);
       });
     });
 
-    this.root
-      .querySelector<HTMLElement>('.collapse')
-      ?.addEventListener('click', () => this.setCollapsed(true));
-    this.miniBadge?.addEventListener('click', () => this.setCollapsed(false));
+    const collapse = this.root.querySelector<HTMLElement>('.collapse');
+    collapse?.addEventListener('click', (event) => {
+      this.setCollapsed(true);
+      this.clampPositionToViewport();
+      blurOnPointer(event, collapse);
+    });
+
+    const close = this.root.querySelector<HTMLElement>('.close');
+    close?.addEventListener('click', (event) => {
+      blurOnPointer(event, close);
+      this.callbacks.onDisable?.();
+    });
+
+    this.miniBadge?.addEventListener('click', (event) => {
+      this.setCollapsed(false);
+      this.clampPositionToViewport();
+      if (this.miniBadge) blurOnPointer(event, this.miniBadge);
+    });
 
     const grip = this.root.querySelector<HTMLElement>('.grip');
     if (grip) this.enableDrag(grip);
+  }
+
+  private clampPositionToViewport(): void {
+    if (!this.host.style.left || this.host.style.left === 'auto') return;
+    if (this.host.style.display === 'none') return;
+
+    const rect = this.host.getBoundingClientRect();
+    const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+    const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+    const left = Math.min(maxLeft, Math.max(8, rect.left));
+    const top = Math.min(maxTop, Math.max(8, rect.top));
+
+    this.host.style.left = `${left}px`;
+    this.host.style.top = `${top}px`;
   }
 
   private render(): void {
