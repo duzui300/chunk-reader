@@ -10,7 +10,28 @@
     <main class="app">
       <header class="app-header">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">◧</div>
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" width="38" height="38" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <defs>
+                <linearGradient id="cr-bg" x1="2" y1="2" x2="38" y2="38" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#221C4C" />
+                  <stop offset="100%" stop-color="#453594" />
+                </linearGradient>
+                <linearGradient id="cr-amber" x1="11" y1="17" x2="29" y2="23" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#FFEC9E" />
+                  <stop offset="100%" stop-color="#FFC642" />
+                </linearGradient>
+              </defs>
+              <rect width="40" height="40" rx="11" fill="url(#cr-bg)" />
+              <rect x="7.6" y="8.2" width="10.4" height="3.6" rx="1.8" fill="#E2E0FF" fill-opacity="0.38" />
+              <rect x="20.4" y="8.2" width="12" height="3.6" rx="1.8" fill="#E2E0FF" fill-opacity="0.38" />
+              <rect x="10.6" y="16.8" width="18.8" height="6.4" rx="2.9" fill="url(#cr-amber)" />
+              <path d="M9.8 15.2H6.6C6.1 15.2 5.7 15.6 5.7 16.1V23.9C5.7 24.4 6.1 24.8 6.6 24.8H9.8" stroke="#FFFCF5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M30.2 15.2H33.4C33.9 15.2 34.3 15.6 34.3 16.1V23.9C34.3 24.4 33.9 24.8 33.4 24.8H30.2" stroke="#FFFCF5" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+              <rect x="7.6" y="28.2" width="14" height="3.6" rx="1.8" fill="#E2E0FF" fill-opacity="0.38" />
+              <rect x="24" y="28.2" width="8.4" height="3.6" rx="1.8" fill="#E2E0FF" fill-opacity="0.38" />
+            </svg>
+          </div>
           <div class="brand-text">
             <h1>Chunk Reader</h1>
             <p>Read English in meaning units</p>
