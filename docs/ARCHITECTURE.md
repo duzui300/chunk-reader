@@ -31,14 +31,14 @@ Trade-off: the registry is per document and cheap to recreate; recreating it on 
 
 ### 2. Local chunking algorithm
 
-`LocalRuleChunker` uses compromise only for sentence segmentation and POS/offset data. Boundaries are deterministic rules over tags and a small function-word lexicon:
+`LocalRuleChunker` uses `compromise/two` for sentence segmentation and baseline POS/offset data, followed by a deterministic linguistic enrichment and 1D dynamic-programming segmentation pass:
 
-1. comma/semicolon/colon/dash closes a phrase;
-2. start a new unit before subordinators, coordinators, prepositions, clause-opening pronouns, and predicate verbs following a subject;
-3. split oversized units at the highest-scoring natural boundary;
-4. merge undersized units (within a sentence) up to the granularity maximum.
+1. Merge zero-length contraction suffix terms so verb/negation tags and trailing punctuation stay attached, preserve leading quotes/parentheses, and keep hyphenated compounds intact;
+2. Disambiguate infinitive `to`, prepositions, relative/complementizer `that`, phrasal particles, multi-word connectors (`in order to`, `instead of`, `rather than`), and contextually mis-tagged finite verbs;
+3. Score every inter-token boundary (penalizing splits inside tight phrases like determiner+noun, auxiliary+verb, `to`+infinitive, and short pronoun subjects; rewarding clause punctuation, parenthetical edges, subordinators, prepositions, and major subject-predicate boundaries);
+4. Solve optimal chunk spans within `[minWords, maxWords]` via 1D dynamic programming.
 
-Offsets come from compromise's term offsets and are validated by slicing the source text. Trailing punctuation is attached to the preceding chunk for visual coherence. This is fast and offline; it is not a full dependency parser. The `SpacyChunker` slot exists for that upgrade.
+Offsets come from compromise's term offsets (adjusted for opening quotes/brackets and trailing punctuation) and are validated by slicing the source text. Using `compromise/two` keeps `content.js` smaller while remaining fast and offline; the `SpacyChunker` slot remains reserved for full dependency parsing.
 
 ### 3. Zero-DOM-mutation rendering
 
@@ -50,13 +50,13 @@ Trade-off: Chrome/Edge 105+ only. There is no `<mark>` fallback because a fallba
 
 Since Chrome 85, content scripts are subject to the page's CORS rules, and a content-script `fetch` can also be affected by page CSP. Arbitrary user endpoints (Ollama, LM Studio, DeepSeek, OpenAI) would therefore be unreliable from the page.
 
-The content script sends a validated `chunk-reader:completion` runtime message to the service worker. The worker calls `fetchChatCompletion` (with `host_permissions` for cross-origin access), enforces a timeout with `AbortController`, and returns a discriminated result. The API key travels only between extension contexts, never through page JavaScript. The popup can call the same transport directly because extension pages already bypass CORS with host permissions.
+The content script sends a validated proxy `chunk-reader:completion` runtime message containing only prompt messages and parameters (never `baseUrl` or `apiKey`). The service worker resolves `openAIConfig` directly from `chrome.storage.local`, calls `fetchChatCompletion` (with `host_permissions` for cross-origin access), enforces a timeout with `AbortController`, and returns a discriminated result. The API key never leaves extension contexts. The popup can call the same transport directly because extension pages already bypass CORS with host permissions.
 
-The engine's LRU-200 cache and in-flight map sit in front of the transport. Returned chunks are trimmed, matched back to the source with case-insensitive and whitespace-flexible fallbacks, and rejected if less than half the source words can be located. This converts model formatting drift into a local fallback rather than a broken highlight.
+The engine's LRU-200 cache and in-flight map sit in front of the transport, while the content script avoids caching transient fallback responses so endpoint recovery restores AI chunking. Returned chunks are trimmed, matched back to the source on word boundaries with case-insensitive and quote/whitespace-flexible fallbacks, and rejected if less than 80% of the source words can be aligned. This converts model formatting drift into a local fallback rather than a broken highlight.
 
 ### 5. Block discovery and offset mapping
 
-`DomLocator` walks text nodes once, groups them by the nearest paragraph-like ancestor, filters hidden/navigation/code regions and predominantly non-Latin text, and builds a `BlockTextMap`. The map concatenates the accepted text nodes and records `(node, start, end)` segments. Chunk offsets are translated to `Range`s by binary search over the segments; mouse positions are translated back through `caretPositionFromPoint` / `caretRangeFromPoint`.
+`DomLocator` walks text and element nodes once, groups accepted text nodes by the nearest paragraph-like ancestor, tracks contiguous `groupId` boundaries and virtual space separators around `<br>` and skipped inline nodes (`<code>`, `<kbd>`, `<samp>`, math formulas), filters hidden/navigation/code/1px offscreen regions and predominantly non-Latin text, and builds a `BlockTextMap`. Chunk offsets are translated to one or more DOM `Range`s (`toRanges`) so excluded inline elements inside a paragraph are never highlighted; mouse positions are translated back through `caretPositionFromPoint` / `caretRangeFromPoint`.
 
 Trade-off: open shadow roots and iframes are not traversed. Supporting them requires injecting per-frame and recursive shadow-root walking, which is deferred.
 

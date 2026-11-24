@@ -42,7 +42,7 @@ To test locally, open [tests/fixtures/reading-sample.html](tests/fixtures/readin
 | `Space` | Start or pause the auto-pacer |
 | `Escape` | Pause the pacer and clear the highlight |
 
-The floating pill (bottom-right, draggable via its grip) offers play/pause, ±25 WPM, S/M/L granularity, an engine status dot, and a minimize button. All settings can also be changed in the extension popup, which is the canonical place for engine and theme configuration. The popup's **Keyboard navigation** switch (on by default) controls whether the arrow keys step between chunks; when it is off, arrow keys keep their native scrolling and caret behavior.
+The floating pill (bottom-right, draggable via its grip) offers play/pause, ±25 WPM, S/M/L granularity, an engine status dot, a minimize button, and a turn-off button. All settings can also be changed in the extension popup, which is the canonical place for engine and theme configuration. The popup's **Hover highlight** switch (on by default) toggles mouse-follow highlighting, and **Keyboard navigation** (on by default) controls whether `ArrowRight`/`ArrowLeft` and `Space` control chunk reading; when it is off, those keys keep their native browser scrolling and caret behavior.
 
 ### Granularity
 
@@ -60,15 +60,15 @@ Warm amber (default), mint green, ice blue, lavender, and coral pink. **Spotligh
 
 ### Local rule engine (default)
 
-Runs entirely offline using `compromise`'s part-of-speech tags plus rule-based boundaries for:
+Runs entirely offline using `compromise/two`'s part-of-speech tags plus contextual disambiguation and 1D dynamic-programming boundary scoring for:
 
-- determiners and noun phrases,
-- auxiliary + verb predicates (`has been carefully examining`),
-- prepositional phrases (`in the middle of the night`),
+- determiners, hyphenated compounds, and multi-word noun phrases,
+- auxiliary + verb predicates (`has been carefully examining`) and phrasal verbs,
+- infinitives (`to widen`, `in order to start`) and prepositional phrases (`under reduced funding`),
 - subordinating conjunctions and relative clauses (`although`, `because`, `which`, `that`, …),
-- commas, semicolons, colons, and dashes.
+- commas, semicolons, colons, dashes, quotes, and parentheticals.
 
-Candidates are then merged/split to the target granularity. It is deterministic, private, and always available.
+Each sentence is segmented globally toward the target granularity without crossing strong grammatical dependencies. It is deterministic, private, and always available.
 
 ### OpenAI-compatible AI engine
 

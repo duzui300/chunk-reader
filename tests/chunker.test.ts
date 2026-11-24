@@ -4,7 +4,9 @@ import { LocalRuleChunker } from '../src/chunker/engines/local-rule-chunker';
 import { OpenAICompatibleChunker } from '../src/chunker/engines/openai-compatible-chunker';
 import {
   buildChatCompletionsUrl,
-  parseChatCompletionRequest
+  fetchChatCompletion,
+  parseChatCompletionRequest,
+  parseProxyCompletionRequest
 } from '../src/chunker/engines/openai-transport';
 import { SpacyChunker } from '../src/chunker/engines/spacy-chunker';
 import { ChunkerRegistry } from '../src/chunker/registry';
@@ -16,8 +18,9 @@ import {
 } from '../src/chunker/types';
 import { hashString, LRUCache } from '../src/chunker/utils/lru-cache';
 import { countWords } from '../src/chunker/utils/text';
+import { BlockTextMap } from '../src/content/dom-locator';
 import { Pacer } from '../src/content/pacer';
-import { normalizeSettings } from '../src/utils/storage';
+import { normalizeSettings, saveSettings } from '../src/utils/storage';
 
 const SAMPLE =
   'The ambitious young scientist has been carefully examining the samples, and although it was late, he continued working.';
@@ -123,6 +126,68 @@ describe('LocalRuleChunker', () => {
     for (const chunk of chunks) {
       expect(chunk.wordCount).toBeLessThanOrEqual(MAX_WORDS.short);
     }
+    expect(chunks.some((chunk) => chunk.text.includes('well-known'))).toBe(true);
+  });
+
+  it('keeps infinitives, subordinators, and multi-word connectors intact', async () => {
+    const inf = await engine.chunk('I want to go to the store to buy a fresh loaf of bread.', {
+      granularity: 'standard'
+    });
+    expect(inf.map((c) => c.text)).toEqual([
+      'I want to go',
+      'to the store',
+      'to buy a fresh loaf of bread.'
+    ]);
+
+    const mwu = await engine.chunk(
+      'She decided to give up her comfortable job in order to start a company.',
+      { granularity: 'short' }
+    );
+    expect(mwu.some((c) => c.text.includes('in order to'))).toBe(true);
+    expect(mwu.some((c) => c.text.includes('give up'))).toBe(true);
+
+    const subord = await engine.chunk('She told me that she would arrive tomorrow.', {
+      granularity: 'standard'
+    });
+    expect(subord.map((c) => c.text)).toEqual([
+      'She told me',
+      'that she would arrive tomorrow.'
+    ]);
+
+    const shortClause = await engine.chunk('Because it rained, we stayed home.', {
+      granularity: 'short'
+    });
+    expect(shortClause.map((c) => c.text)).toEqual(['Because it rained,', 'we stayed home.']);
+  });
+
+  it('preserves opening quotes, parentheticals, and contraction punctuation', async () => {
+    const quoted = await engine.chunk('“Wait,” she whispered, “don’t open the door yet!”', {
+      granularity: 'standard'
+    });
+    expectValidChunks('“Wait,” she whispered, “don’t open the door yet!”', quoted);
+    expect(quoted.map((c) => c.text)).toEqual([
+      '“Wait,” she whispered,',
+      '“don’t open the door yet!”'
+    ]);
+
+    const paren = await engine.chunk(
+      'The server (running on port 8080) handles 1,200 req/s—even under heavy load.',
+      { granularity: 'short' }
+    );
+    expect(paren.some((c) => c.text === '(running on port 8080)')).toBe(true);
+
+    const commaContraction = await engine.chunk("I don't, honestly, think that's right.", {
+      granularity: 'short'
+    });
+    expect(commaContraction[0]?.text).toBe("I don't,");
+  });
+
+  it('counts decimals, acronyms, compounds, and URLs as single reading units', () => {
+    expect(countWords('$5.50')).toBe(1);
+    expect(countWords('1,200')).toBe(1);
+    expect(countWords('U.S.')).toBe(1);
+    expect(countWords('well-known')).toBe(1);
+    expect(countWords('https://example.com/docs/v2.0')).toBe(1);
   });
 });
 
@@ -224,6 +289,58 @@ describe('OpenAICompatibleChunker', () => {
     );
   });
 
+  it('matches smart-quote differences without matching inside partial words', async () => {
+    const source = 'This isn’t the end, it is only a start.';
+    const payload = JSON.stringify({
+      chunks: ["This isn't the end,", 'it is only a start.']
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completionResponse(payload)));
+
+    const chunker = new OpenAICompatibleChunker(config);
+    const chunks = await chunker.chunk(source, { granularity: 'standard' });
+    expectValidChunks(source, chunks);
+    expect(chunks.map((c) => c.text)).toEqual([
+      'This isn’t the end,',
+      'it is only a start.'
+    ]);
+  });
+
+  it('rejects partial matches below 80% word coverage and avoids sub-word collisions', async () => {
+    const source = 'This important insight is completely essential for understanding the system.';
+    const payload = JSON.stringify({
+      chunks: ['Nonexistent prefix', 'is', 'the system.']
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(completionResponse(payload)));
+
+    const chunker = new OpenAICompatibleChunker(config);
+    await expect(chunker.chunk(source, { granularity: 'standard' })).rejects.toThrow(
+      /did not align/
+    );
+  });
+
+  it('retries HTTP 400 when a model rejects temperature or max_tokens', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response('Unsupported value: temperature=0', { status: 400 })
+      )
+      .mockResolvedValueOnce(completionResponse('ok'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const content = await fetchChatCompletion({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      model: 'reasoning-model',
+      messages: [{ role: 'user', content: 'ok' }],
+      temperature: 0,
+      maxTokens: 32
+    });
+    expect(content).toBe('ok');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const retryBody = JSON.parse((fetchMock.mock.calls[1] as [string, RequestInit])[1].body as string);
+    expect('temperature' in retryBody).toBe(false);
+  });
+
   it('reports connection test success and failure', async () => {
     const fetchMock = vi.fn().mockResolvedValue(completionResponse('ok'));
     vi.stubGlobal('fetch', fetchMock);
@@ -287,18 +404,55 @@ describe('parseChatCompletionRequest', () => {
   });
 });
 
+describe('parseProxyCompletionRequest', () => {
+  it('accepts proxy messages and rejects embedded credentials or base URLs', () => {
+    const valid = parseProxyCompletionRequest({
+      messages: [{ role: 'user', content: 'hello' }],
+      timeoutMs: 5000
+    });
+    expect(valid).not.toBeNull();
+    expect(valid?.messages).toHaveLength(1);
+
+    expect(
+      parseProxyCompletionRequest({
+        baseUrl: 'https://evil.example',
+        messages: [{ role: 'user', content: 'hello' }]
+      })
+    ).toBeNull();
+    expect(
+      parseProxyCompletionRequest({
+        apiKey: 'secret',
+        messages: [{ role: 'user', content: 'hello' }]
+      })
+    ).toBeNull();
+  });
+});
+
 describe('normalizeSettings', () => {
   it('fills defaults for missing values', () => {
     const settings = normalizeSettings(undefined);
     expect(settings).toEqual(DEFAULT_SETTINGS);
   });
 
-  it('normalises the keyboard navigation flag', () => {
+  it('normalises keyboardNavigation and hoverHighlight flags', () => {
     expect(normalizeSettings({}).keyboardNavigation).toBe(true);
     expect(normalizeSettings({ keyboardNavigation: false }).keyboardNavigation).toBe(false);
     expect(normalizeSettings({ keyboardNavigation: true }).keyboardNavigation).toBe(true);
     expect(normalizeSettings({ keyboardNavigation: 'no' }).keyboardNavigation).toBe(true);
     expect(normalizeSettings({ keyboardNavigation: 0 }).keyboardNavigation).toBe(true);
+    expect(normalizeSettings({}).hoverHighlight).toBe(true);
+    expect(normalizeSettings({ hoverHighlight: false }).hoverHighlight).toBe(false);
+  });
+
+  it('serializes concurrent saveSettings calls without losing fields', async () => {
+    const [first, second] = await Promise.all([
+      saveSettings({ wpm: 350 }),
+      saveSettings({ granularity: 'short', hoverHighlight: false })
+    ]);
+    expect(first.wpm).toBe(350);
+    expect(second.wpm).toBe(350);
+    expect(second.granularity).toBe('short');
+    expect(second.hoverHighlight).toBe(false);
   });
 
   it('clamps and validates persisted values', () => {
@@ -460,5 +614,56 @@ describe('hashString', () => {
     expect(hashString('hello world')).toBe(hashString('hello world'));
     expect(hashString('hello world')).not.toBe(hashString('hello worlds'));
     expect(hashString('')).toBe(hashString(''));
+  });
+});
+
+describe('BlockTextMap', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('splits DOM Ranges across skipped inline groups and preserves virtual spaces', () => {
+    const makeTextNode = (data: string): Text => ({ data, length: data.length } as unknown as Text);
+    const nodeA = makeTextNode('Hello');
+    const nodeB = makeTextNode('world');
+    const nodeC = makeTextNode('after code');
+
+    const createdRanges: Array<{ startNode: unknown; startOffset: number; endNode: unknown; endOffset: number }> = [];
+    vi.stubGlobal('document', {
+      createRange: () => {
+        const range = {
+          startNode: null as unknown,
+          startOffset: 0,
+          endNode: null as unknown,
+          endOffset: 0,
+          setStart(node: unknown, offset: number) {
+            this.startNode = node;
+            this.startOffset = offset;
+          },
+          setEnd(node: unknown, offset: number) {
+            this.endNode = node;
+            this.endOffset = offset;
+          }
+        };
+        createdRanges.push(range);
+        return range;
+      }
+    });
+
+    const map = new BlockTextMap([
+      { node: nodeA, groupId: 0 },
+      { node: nodeB, groupId: 0, virtualSpaceBefore: true },
+      { node: nodeC, groupId: 1, virtualSpaceBefore: true }
+    ]);
+
+    expect(map.text).toBe('Hello world after code');
+
+    const ranges = map.toRanges(0, map.text.length);
+    expect(ranges).toHaveLength(2);
+    expect(createdRanges[0].startNode).toBe(nodeA);
+    expect(createdRanges[0].endNode).toBe(nodeB);
+    expect(createdRanges[1].startNode).toBe(nodeC);
+    expect(createdRanges[1].endNode).toBe(nodeC);
+    expect(map.offsetFor(nodeB, 2)).toBe(8);
   });
 });
