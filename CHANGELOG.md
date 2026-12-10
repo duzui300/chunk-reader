@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-11
+
 ### Added
 
 - Parafoveal **Next-chunk preview** (`::highlight(chunk-reader-next)`) to subtly guide eye movement to the upcoming phrase, with explicit `Highlight.priority` layering (`dim: 1`, `next: 2`, `active: 3`).

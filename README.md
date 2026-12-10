@@ -36,7 +36,7 @@ Draggable pill with play/pause, ±25 WPM, S/M/L granularity, 1-click Spotlight t
 Per-site pause bar, chunking engine selector, granularity, natural-rhythm pacing, Highlight/Underline style, and color swatches:
 
 <p align="center">
-  <img src="docs/screenshots/popup-settings.png" alt="Chunk Reader popup settings" width="360" />
+  <img src="docs/screenshots/popup-settings.png" alt="Chunk Reader popup settings" width="680" />
 </p>
 
 ## Quick start
