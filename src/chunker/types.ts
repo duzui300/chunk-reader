@@ -9,6 +9,7 @@ export interface TextChunk {
 
 export type Granularity = 'short' | 'standard' | 'long';
 export type EngineType = 'local-rule' | 'openai-compatible' | 'spacy';
+export type HighlightStyle = 'background' | 'underline';
 
 export interface ChunkOptions {
   granularity: Granularity;
@@ -28,10 +29,14 @@ export interface ExtensionSettings {
   engine: EngineType;
   granularity: Granularity;
   themeColor: string;
+  highlightStyle: HighlightStyle;
   spotlightMode: boolean;
+  previewNextChunk: boolean;
+  naturalPacing: boolean;
   hoverHighlight: boolean;
   wpm: number;
   keyboardNavigation: boolean;
+  disabledHosts: string[];
   openAIConfig: OpenAIConfig;
 }
 
@@ -49,10 +54,14 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   engine: 'local-rule',
   granularity: 'standard',
   themeColor: '#ffe58f', // warm soft amber
+  highlightStyle: 'background',
   spotlightMode: false,
+  previewNextChunk: true,
+  naturalPacing: true,
   hoverHighlight: true,
   wpm: 250,
   keyboardNavigation: true,
+  disabledHosts: [],
   openAIConfig: {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',

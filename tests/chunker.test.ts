@@ -18,9 +18,15 @@ import {
 } from '../src/chunker/types';
 import { hashString, LRUCache } from '../src/chunker/utils/lru-cache';
 import { countWords } from '../src/chunker/utils/text';
-import { BlockTextMap } from '../src/content/dom-locator';
-import { Pacer } from '../src/content/pacer';
-import { normalizeSettings, saveSettings } from '../src/utils/storage';
+import { BlockTextMap, DomLocator } from '../src/content/dom-locator';
+import { computeChunkDelayMs, Pacer } from '../src/content/pacer';
+import { hexToRgba, isDarkCssColor } from '../src/content/renderer';
+import {
+  isHostDisabled,
+  normalizeHostname,
+  normalizeSettings,
+  saveSettings
+} from '../src/utils/storage';
 
 const SAMPLE =
   'The ambitious young scientist has been carefully examining the samples, and although it was late, he continued working.';
@@ -188,6 +194,14 @@ describe('LocalRuleChunker', () => {
     expect(countWords('U.S.')).toBe(1);
     expect(countWords('well-known')).toBe(1);
     expect(countWords('https://example.com/docs/v2.0')).toBe(1);
+  });
+
+  it('respects clause-ending commas instead of bridging into the next clause subject', async () => {
+    const sentence =
+      'Although the initial prototype was slow, the team redesigned the data pipeline from first principles and cut latency by 60%.';
+    const chunks = await engine.chunk(sentence, { granularity: 'standard' });
+    expectValidChunks(sentence, chunks);
+    expect(chunks[0]?.text).toBe('Although the initial prototype was slow,');
   });
 });
 
@@ -665,5 +679,82 @@ describe('BlockTextMap', () => {
     expect(createdRanges[1].startNode).toBe(nodeC);
     expect(createdRanges[1].endNode).toBe(nodeC);
     expect(map.offsetFor(nodeB, 2)).toBe(8);
+  });
+});
+
+describe('Natural rhythm pacing', () => {
+  it('computes exact linear timing when natural pacing is disabled', () => {
+    expect(computeChunkDelayMs({ wordCount: 4, text: 'The quick brown fox.' }, 300, false)).toBe(800);
+    expect(
+      computeChunkDelayMs({ wordCount: 4, text: 'The quick brown fox.', isBlockBoundary: true }, 300, false)
+    ).toBe(800);
+  });
+
+  it('adds progressive breathing pauses for clause, sentence, and paragraph boundaries', () => {
+    const plain = computeChunkDelayMs({ wordCount: 4, text: 'the quick brown fox' }, 300, true);
+    const comma = computeChunkDelayMs({ wordCount: 4, text: 'the quick brown fox,' }, 300, true);
+    const sentence = computeChunkDelayMs({ wordCount: 4, text: 'the quick brown fox.' }, 300, true);
+    const paragraph = computeChunkDelayMs(
+      { wordCount: 4, text: 'the quick brown fox.', isBlockBoundary: true },
+      300,
+      true
+    );
+
+    expect(comma).toBeGreaterThan(plain);
+    expect(sentence).toBeGreaterThan(comma);
+    expect(paragraph).toBeGreaterThan(sentence);
+  });
+
+  it('gives dense long-word phrases slightly more dwell time than short function words', () => {
+    const shortWords = computeChunkDelayMs({ wordCount: 4, text: 'in on at by' }, 300, true);
+    const denseWords = computeChunkDelayMs(
+      { wordCount: 4, text: 'neuropsychological methodological considerations persist' },
+      300,
+      true
+    );
+
+    expect(denseWords).toBeGreaterThan(shortWords);
+  });
+});
+
+describe('Surface luminance and host pause settings', () => {
+  it('classifies dark, light, and transparent CSS colors accurately', () => {
+    expect(isDarkCssColor('rgb(18, 19, 24)')).toBe(true);
+    expect(isDarkCssColor('rgba(20, 24, 32, 0.9)')).toBe(true);
+    expect(isDarkCssColor('rgb(255, 255, 255)')).toBe(false);
+    expect(isDarkCssColor('rgba(0, 0, 0, 0)')).toBeNull();
+    expect(hexToRgba('#ffe58f', 0.3)).toBe('rgba(255, 229, 143, 0.3)');
+  });
+
+  it('normalizes disabled hosts and matches www variants', () => {
+    expect(normalizeHostname('  WWW.Wikipedia.org ')).toBe('wikipedia.org');
+    expect(normalizeHostname('not valid host')).toBeNull();
+
+    const normalized = normalizeSettings({
+      highlightStyle: 'underline',
+      previewNextChunk: false,
+      naturalPacing: false,
+      disabledHosts: ['WWW.Example.com', 'example.com', 'mail.google.com', '']
+    });
+
+    expect(normalized.highlightStyle).toBe('underline');
+    expect(normalized.previewNextChunk).toBe(false);
+    expect(normalized.naturalPacing).toBe(false);
+    expect(normalized.disabledHosts).toEqual(['example.com', 'mail.google.com']);
+    expect(isHostDisabled(normalized, 'www.example.com')).toBe(true);
+    expect(isHostDisabled(normalized, 'sub.example.com')).toBe(false);
+  });
+
+  it('selects the first visible viewport block rather than jumping to the top of the page', () => {
+    const locator = new DomLocator();
+    const fakeBlocks = [
+      { element: { getBoundingClientRect: () => ({ top: -400, bottom: -200 }) } },
+      { element: { getBoundingClientRect: () => ({ top: -50, bottom: 40 }) } },
+      { element: { getBoundingClientRect: () => ({ top: 80, bottom: 180 }) } },
+      { element: { getBoundingClientRect: () => ({ top: 900, bottom: 1000 }) } }
+    ];
+    (locator as unknown as { blocks: unknown[] }).blocks = fakeBlocks;
+
+    expect(locator.findViewportBlockIndex(800)).toBe(2);
   });
 });

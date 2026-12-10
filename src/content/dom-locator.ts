@@ -41,7 +41,15 @@ const SKIP_SELECTOR = [
   'footer',
   'form',
   'dialog',
+  'sup.reference',
+  'sup[id^="cite"]',
   '[role="dialog"]',
+  '[role="navigation"]',
+  '[role="banner"]',
+  '[role="contentinfo"]',
+  '[role="complementary"]',
+  '[role="menu"]',
+  '[role="toolbar"]',
   'chunk-reader-widget',
   '.katex',
   '.MathJax',
@@ -306,6 +314,31 @@ export class DomLocator {
 
   getBlocks(): readonly TextBlock[] {
     return this.blocks;
+  }
+
+  /**
+   * Returns the index of the first readable block visible in the current
+   * viewport (preferring blocks whose top edge is on-screen), or -1 if no
+   * blocks exist.
+   */
+  findViewportBlockIndex(
+    viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 0
+  ): number {
+    if (this.blocks.length === 0) return -1;
+    if (viewportHeight <= 0) return 0;
+
+    let firstOverlapping = -1;
+    for (let index = 0; index < this.blocks.length; index += 1) {
+      const rect = this.blocks[index].element.getBoundingClientRect();
+      if (rect.bottom <= 0) continue;
+      if (rect.top >= viewportHeight) break;
+      if (rect.top >= -12 && rect.top <= viewportHeight * 0.85) {
+        return index;
+      }
+      if (firstOverlapping < 0) firstOverlapping = index;
+    }
+
+    return firstOverlapping >= 0 ? firstOverlapping : 0;
   }
 
   blockForNode(node: Node | null): TextBlock | null {

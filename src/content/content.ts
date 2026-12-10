@@ -9,11 +9,17 @@ import {
 } from '../chunker/types';
 import { hashString, LRUCache } from '../chunker/utils/lru-cache';
 import { toErrorMessage } from '../chunker/utils/text';
-import { getSettings, normalizeSettings, saveSettings } from '../utils/storage';
+import {
+  getSettings,
+  isHostDisabled,
+  normalizeHostname,
+  normalizeSettings,
+  saveSettings
+} from '../utils/storage';
 import { createThrottledLogger, debounce, rafThrottle } from '../utils/throttle';
 import { DomLocator, type TextBlock } from './dom-locator';
 import { FloatWidget, type WidgetTone } from './float-widget';
-import { Pacer } from './pacer';
+import { Pacer, type PacingChunk } from './pacer';
 import { ChunkHighlightRenderer } from './renderer';
 
 const CHUNK_CACHE_LIMIT = 400;
@@ -21,6 +27,7 @@ const TOGGLE_GUARD_MS = 250;
 const FALLBACK_NOTICE_MS = 5000;
 const RESCAN_DEBOUNCE_MS = 600;
 const DEFAULT_TIMEOUT_MS = 8000;
+const HOVER_UNLOCK_DISTANCE_PX = 12;
 
 const INTERACTIVE_ROLES = new Set([
   'button',
@@ -72,7 +79,15 @@ function sanitizeSettingsForRegistry(settings: ExtensionSettings): ExtensionSett
   };
 }
 
-function isEditableEvent(event: KeyboardEvent): boolean {
+function currentHostname(): string {
+  try {
+    return window.location.hostname || '';
+  } catch {
+    return '';
+  }
+}
+
+function isEditableEvent(event: Event): boolean {
   for (const entry of event.composedPath()) {
     if (!(entry instanceof HTMLElement)) continue;
     if (entry.isContentEditable) return true;
@@ -83,12 +98,18 @@ function isEditableEvent(event: KeyboardEvent): boolean {
   return false;
 }
 
-function isInteractiveControlEvent(event: KeyboardEvent): boolean {
+function isInteractiveControlEvent(event: Event): boolean {
   for (const entry of event.composedPath()) {
     if (!(entry instanceof HTMLElement)) continue;
 
     const tag = entry.tagName;
-    if (tag === 'BUTTON' || tag === 'SUMMARY' || tag === 'VIDEO' || tag === 'AUDIO') {
+    if (
+      tag === 'BUTTON' ||
+      tag === 'SUMMARY' ||
+      tag === 'VIDEO' ||
+      tag === 'AUDIO' ||
+      tag === 'LABEL'
+    ) {
       return true;
     }
     if (tag === 'A' && entry.hasAttribute('href')) return true;
@@ -171,6 +192,13 @@ class ChunkReaderContent {
   private pointRequestId = 0;
   private lastToggleAt = 0;
 
+  /**
+   * Prevents accidental tiny mouse jitter from hijacking the active chunk
+   * right after keyboard navigation; unlocks once the pointer moves deliberately.
+   */
+  private hoverLockedByKeyboard = false;
+  private hoverLockOrigin: { x: number; y: number } | null = null;
+
   private readonly scheduleRescan = debounce((): void => {
     this.rescan();
   }, RESCAN_DEBOUNCE_MS);
@@ -183,8 +211,35 @@ class ChunkReaderContent {
 
   private readonly handleMouseMove = rafThrottle((event: MouseEvent): void => {
     if (!this.enabled || !this.settings.hoverHighlight || this.pacer?.isRunning) return;
-    void this.highlightAtPoint(event.clientX, event.clientY);
+
+    if (this.hoverLockedByKeyboard) {
+      if (!this.hoverLockOrigin) {
+        this.hoverLockOrigin = { x: event.clientX, y: event.clientY };
+        return;
+      }
+      const dx = event.clientX - this.hoverLockOrigin.x;
+      const dy = event.clientY - this.hoverLockOrigin.y;
+      if (Math.hypot(dx, dy) < HOVER_UNLOCK_DISTANCE_PX) return;
+      this.hoverLockedByKeyboard = false;
+      this.hoverLockOrigin = null;
+    }
+
+    void this.highlightAtPoint(event.clientX, event.clientY, false);
   });
+
+  private readonly handleClick = (event: MouseEvent): void => {
+    if (!this.enabled || event.button !== 0 || event.defaultPrevented) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (this.widget && event.composedPath().includes(this.widget.host)) return;
+    if (isEditableEvent(event) || isInteractiveControlEvent(event)) return;
+
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.toString().trim().length > 0) return;
+
+    this.hoverLockedByKeyboard = false;
+    this.hoverLockOrigin = null;
+    void this.highlightAtPoint(event.clientX, event.clientY, true);
+  };
 
   private readonly handleVisibilityChange = (): void => {
     if (document.hidden) this.pacer?.pause();
@@ -237,28 +292,81 @@ class ChunkReaderContent {
     if (!this.enabled || !this.runtimeInitialized) return;
     if (this.widget && event.composedPath().includes(this.widget.host)) return;
 
-    // Never hijack browser shortcuts such as Alt+ArrowLeft, Shift+Space, or Ctrl+ArrowRight.
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    // Never hijack browser shortcuts using Alt, Ctrl, or Meta.
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
 
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !event.shiftKey) {
       this.pacer?.pause();
       this.active = null;
       this.renderer?.clear();
+      this.widget?.setProgress(null);
       return;
     }
 
     if (!this.settings.keyboardNavigation) return;
 
+    if (event.shiftKey) {
+      if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        this.lockHoverAfterKeyboard();
+        this.pacer?.pause();
+        void this.navigateBlock(1);
+      } else if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        this.lockHoverAfterKeyboard();
+        this.pacer?.pause();
+        void this.navigateBlock(-1);
+      }
+      return;
+    }
+
     switch (event.key) {
       case 'ArrowRight':
         event.preventDefault();
+        this.lockHoverAfterKeyboard();
         this.pacer?.pause();
         void this.navigate(1);
         break;
       case 'ArrowLeft':
         event.preventDefault();
+        this.lockHoverAfterKeyboard();
         this.pacer?.pause();
         void this.navigate(-1);
+        break;
+      case 'ArrowUp':
+        if (this.pacer?.isRunning) {
+          event.preventDefault();
+          this.changeWpm(this.settings.wpm + 25);
+        }
+        break;
+      case 'ArrowDown':
+        if (this.pacer?.isRunning) {
+          event.preventDefault();
+          this.changeWpm(this.settings.wpm - 25);
+        }
+        break;
+      case ']':
+        if ((this.active || this.pacer?.isRunning) && !isInteractiveControlEvent(event)) {
+          event.preventDefault();
+          this.changeWpm(this.settings.wpm + 25);
+        }
+        break;
+      case '[':
+        if ((this.active || this.pacer?.isRunning) && !isInteractiveControlEvent(event)) {
+          event.preventDefault();
+          this.changeWpm(this.settings.wpm - 25);
+        }
+        break;
+      case 's':
+      case 'S':
+        if (
+          !event.repeat &&
+          (this.active || this.pacer?.isRunning) &&
+          !isInteractiveControlEvent(event)
+        ) {
+          event.preventDefault();
+          this.toggleSpotlight();
+        }
         break;
       case ' ':
       case 'Spacebar':
@@ -275,8 +383,17 @@ class ChunkReaderContent {
     this.settings = await getSettings();
     this.installGlobalListeners();
 
-    if (this.settings.enabled) this.activate();
+    if (this.shouldBeActive(this.settings)) this.activate();
     else this.reportState();
+  }
+
+  private shouldBeActive(settings: ExtensionSettings): boolean {
+    return settings.enabled && !isHostDisabled(settings, currentHostname());
+  }
+
+  private lockHoverAfterKeyboard(): void {
+    this.hoverLockedByKeyboard = true;
+    this.hoverLockOrigin = null;
   }
 
   private installGlobalListeners(): void {
@@ -301,7 +418,9 @@ class ChunkReaderContent {
 
     this.renderer = new ChunkHighlightRenderer();
     this.renderer.setThemeColor(this.settings.themeColor);
+    this.renderer.setHighlightStyle(this.settings.highlightStyle);
     this.renderer.setSpotlight(this.settings.spotlightMode);
+    this.renderer.setPreviewNext(this.settings.previewNextChunk);
 
     this.pacer = new Pacer(
       this.settings.wpm,
@@ -310,7 +429,8 @@ class ChunkReaderContent {
       },
       (running) => {
         this.widget?.setPlaying(running);
-      }
+      },
+      this.settings.naturalPacing
     );
 
     const presentation = this.enginePresentation();
@@ -319,7 +439,9 @@ class ChunkReaderContent {
         playing: false,
         wpm: this.settings.wpm,
         granularity: this.settings.granularity,
+        spotlight: this.settings.spotlightMode,
         collapsed: false,
+        progress: null,
         engineLabel: presentation.label,
         engineTone: presentation.tone
       },
@@ -327,6 +449,7 @@ class ChunkReaderContent {
         onTogglePacer: () => this.togglePacer(),
         onWpmChange: (wpm) => this.changeWpm(wpm),
         onGranularityChange: (granularity) => this.changeGranularity(granularity),
+        onToggleSpotlight: () => this.toggleSpotlight(),
         onDisable: () => {
           if (this.enabled) this.toggleEnabled();
         }
@@ -337,6 +460,7 @@ class ChunkReaderContent {
     this.widget.hide();
 
     document.addEventListener('mousemove', this.handleMouseMove, { passive: true });
+    document.addEventListener('click', this.handleClick);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     this.mutationObserver = new MutationObserver(this.handleMutations);
   }
@@ -358,6 +482,7 @@ class ChunkReaderContent {
     this.widget?.show();
     this.widget?.setWpm(this.settings.wpm);
     this.widget?.setGranularity(this.settings.granularity);
+    this.widget?.setSpotlight(this.settings.spotlightMode);
     this.widget?.setPlaying(this.pacer?.isRunning ?? false);
 
     if (this.renderer && !this.renderer.isSupported) {
@@ -381,6 +506,7 @@ class ChunkReaderContent {
     this.pacer?.pause();
     this.active = null;
     this.renderer?.clear();
+    this.widget?.setProgress(null);
     this.widget?.hide();
     this.reportState();
   }
@@ -390,10 +516,23 @@ class ChunkReaderContent {
     if (now - this.lastToggleAt < TOGGLE_GUARD_MS) return;
     this.lastToggleAt = now;
 
+    const host = normalizeHostname(currentHostname());
+
+    // If this specific site is paused, Alt+C resumes it without toggling global off.
+    if (!this.enabled && this.settings.enabled && host && isHostDisabled(this.settings, host)) {
+      const disabledHosts = this.settings.disabledHosts.filter((entry) => entry !== host);
+      this.settings = { ...this.settings, disabledHosts };
+      this.activate();
+      void saveSettings({ disabledHosts }).catch((error: unknown) => {
+        console.warn('[Chunk Reader] Failed to update paused sites:', toErrorMessage(error));
+      });
+      return;
+    }
+
     const enabled = !this.settings.enabled;
     this.settings = { ...this.settings, enabled };
 
-    if (enabled) this.activate();
+    if (this.shouldBeActive(this.settings)) this.activate();
     else this.deactivate();
 
     void saveSettings({ enabled }).catch((error: unknown) => {
@@ -401,12 +540,26 @@ class ChunkReaderContent {
     });
   }
 
+  private toggleSpotlight(): void {
+    const spotlightMode = !this.settings.spotlightMode;
+    this.settings = { ...this.settings, spotlightMode };
+    this.renderer?.setSpotlight(spotlightMode);
+    this.widget?.setSpotlight(spotlightMode);
+    this.refreshActiveRender();
+
+    void saveSettings({ spotlightMode }).catch((error: unknown) => {
+      console.warn('[Chunk Reader] Failed to save spotlight setting:', toErrorMessage(error));
+    });
+  }
+
   private applySettings(next: ExtensionSettings): void {
     const previous = this.settings;
     this.settings = next;
 
+    const nextActive = this.shouldBeActive(next);
+
     if (!this.runtimeInitialized) {
-      if (next.enabled && !previous.enabled) this.activate();
+      if (nextActive) this.activate();
       return;
     }
 
@@ -440,9 +593,23 @@ class ChunkReaderContent {
       this.renderer?.setThemeColor(next.themeColor);
     }
 
+    if (next.highlightStyle !== previous.highlightStyle) {
+      this.renderer?.setHighlightStyle(next.highlightStyle);
+    }
+
     if (next.spotlightMode !== previous.spotlightMode) {
       this.renderer?.setSpotlight(next.spotlightMode);
+      this.widget?.setSpotlight(next.spotlightMode);
       this.refreshActiveRender();
+    }
+
+    if (next.previewNextChunk !== previous.previewNextChunk) {
+      this.renderer?.setPreviewNext(next.previewNextChunk);
+      this.refreshActiveRender();
+    }
+
+    if (next.naturalPacing !== previous.naturalPacing) {
+      this.pacer?.setNaturalPacing(next.naturalPacing);
     }
 
     if (next.wpm !== previous.wpm) {
@@ -450,8 +617,8 @@ class ChunkReaderContent {
       this.widget?.setWpm(next.wpm);
     }
 
-    if (next.enabled !== previous.enabled) {
-      if (next.enabled) this.activate();
+    if (nextActive !== this.enabled) {
+      if (nextActive) this.activate();
       else this.deactivate();
     }
   }
@@ -509,6 +676,7 @@ class ChunkReaderContent {
     if (index < 0) {
       this.active = null;
       this.renderer?.clear();
+      this.widget?.setProgress(null);
       return;
     }
     this.setActive(current.block, chunks, index, false);
@@ -578,7 +746,11 @@ class ChunkReaderContent {
       'openai-compatible': 'AI',
       spacy: 'spaCy'
     };
-    this.widget?.setEngineStatus(labels[result.engineId] ?? result.engineName, 'ok', result.engineName);
+    this.widget?.setEngineStatus(
+      labels[result.engineId] ?? result.engineName,
+      'ok',
+      result.engineName
+    );
   }
 
   private handleChunkFailure(error: unknown): void {
@@ -589,8 +761,9 @@ class ChunkReaderContent {
     this.widget?.setEngineStatus('Error', 'error', message);
   }
 
-  private async highlightAtPoint(x: number, y: number): Promise<void> {
-    if (!this.enabled || !this.settings.hoverHighlight || this.pacer?.isRunning) return;
+  private async highlightAtPoint(x: number, y: number, fromClick: boolean): Promise<void> {
+    if (!this.enabled) return;
+    if (!fromClick && (!this.settings.hoverHighlight || this.pacer?.isRunning)) return;
 
     const granularity = this.settings.granularity;
     const hit = this.locator.hitTest(x, y);
@@ -608,8 +781,7 @@ class ChunkReaderContent {
     if (
       requestId !== this.pointRequestId ||
       !this.enabled ||
-      !this.settings.hoverHighlight ||
-      this.pacer?.isRunning ||
+      (!fromClick && (!this.settings.hoverHighlight || this.pacer?.isRunning)) ||
       granularity !== this.settings.granularity ||
       !hit.block.element.isConnected
     ) {
@@ -623,6 +795,20 @@ class ChunkReaderContent {
     if (index < 0) return;
 
     this.setActive(hit.block, chunks, index, false);
+
+    if (fromClick && this.pacer?.isRunning && this.active) {
+      this.pacer.schedule(this.pacingPayload(this.active));
+      this.prefetchNextBlock();
+    }
+  }
+
+  private pacingPayload(active: ActiveChunk): PacingChunk {
+    const chunk = active.chunks[active.index];
+    return {
+      wordCount: chunk?.wordCount ?? 1,
+      text: chunk?.text,
+      isBlockBoundary: active.index === active.chunks.length - 1
+    };
   }
 
   private togglePacer(): void {
@@ -646,8 +832,7 @@ class ChunkReaderContent {
 
       if (!this.enabled || !this.active || this.pacer.isRunning) return;
 
-      const wordCount = this.active.chunks[this.active.index]?.wordCount ?? 1;
-      this.pacer.start(wordCount);
+      this.pacer.start(this.pacingPayload(this.active));
       this.prefetchNextBlock();
     } finally {
       this.pacingStartPending = false;
@@ -663,8 +848,7 @@ class ChunkReaderContent {
       return;
     }
 
-    const wordCount = this.active.chunks[this.active.index]?.wordCount ?? 1;
-    this.pacer.schedule(wordCount);
+    this.pacer.schedule(this.pacingPayload(this.active));
     this.prefetchNextBlock();
   }
 
@@ -677,6 +861,42 @@ class ChunkReaderContent {
     return run;
   }
 
+  private navigateBlock(delta: number): Promise<boolean> {
+    const run = this.navChain.then(() => this.performBlockStep(delta));
+    this.navChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async performBlockStep(delta: number): Promise<boolean> {
+    if (!this.enabled) return false;
+    const blocks = this.locator.getBlocks();
+    if (blocks.length === 0) return false;
+
+    const direction = delta >= 0 ? 1 : -1;
+    let startIndex: number;
+
+    if (!this.active) {
+      startIndex = this.locator.findViewportBlockIndex();
+      if (startIndex < 0) startIndex = direction > 0 ? 0 : blocks.length - 1;
+    } else {
+      const currentIdx = blocks.findIndex((b) => b.element === this.active?.block.element);
+      startIndex =
+        currentIdx >= 0 ? currentIdx + direction : direction > 0 ? 0 : blocks.length - 1;
+    }
+
+    for (let i = startIndex; i >= 0 && i < blocks.length; i += direction) {
+      const block = blocks[i];
+      const chunks = await this.tryGetChunks(block);
+      if (chunks.length === 0) continue;
+      this.setActive(block, chunks, 0, true);
+      return true;
+    }
+    return false;
+  }
+
   private async performStep(delta: number): Promise<boolean> {
     if (!this.enabled) return false;
 
@@ -684,8 +904,12 @@ class ChunkReaderContent {
     if (blocks.length === 0) return false;
 
     if (!this.active) {
-      const ordered = delta >= 0 ? blocks : [...blocks].reverse();
-      for (const block of ordered) {
+      const viewportIndex = this.locator.findViewportBlockIndex();
+      const startIndex = viewportIndex >= 0 ? viewportIndex : delta >= 0 ? 0 : blocks.length - 1;
+      const direction = delta >= 0 ? 1 : -1;
+
+      for (let i = startIndex; i >= 0 && i < blocks.length; i += direction) {
+        const block = blocks[i];
         const chunks = await this.tryGetChunks(block);
         if (chunks.length === 0) continue;
 
@@ -738,21 +962,44 @@ class ChunkReaderContent {
     void this.tryGetChunks(blocks[index + 1]);
   }
 
+  private updateProgress(block: TextBlock, chunkIndex: number, totalChunks: number): void {
+    const blocks = this.locator.getBlocks();
+    if (blocks.length === 0 || totalChunks <= 0) {
+      this.widget?.setProgress(null);
+      return;
+    }
+    const blockIndex = blocks.findIndex((candidate) => candidate.element === block.element);
+    if (blockIndex < 0) return;
+
+    const withinBlock = (chunkIndex + 1) / totalChunks;
+    const ratio = (blockIndex + withinBlock) / blocks.length;
+    this.widget?.setProgress(ratio);
+  }
+
   private setActive(block: TextBlock, chunks: TextChunk[], index: number, scroll: boolean): void {
     const chunk = chunks[index];
     if (!chunk) return;
 
     this.active = { block, chunks, index };
+    this.renderer?.setSurfaceElement(block.element);
 
     const ranges = block.map.toRanges(chunk.startOffset, chunk.endOffset);
-    const dimRanges: Range[] = [];
+    const nextChunk = this.settings.previewNextChunk ? chunks[index + 1] : undefined;
+    const nextRanges = nextChunk
+      ? block.map.toRanges(nextChunk.startOffset, nextChunk.endOffset)
+      : [];
 
+    const dimRanges: Range[] = [];
     if (this.settings.spotlightMode) {
       dimRanges.push(...block.map.toRanges(0, chunk.startOffset));
-      dimRanges.push(...block.map.toRanges(chunk.endOffset, block.text.length));
+      const dimAfter = nextChunk ? nextChunk.endOffset : chunk.endOffset;
+      if (dimAfter < block.text.length) {
+        dimRanges.push(...block.map.toRanges(dimAfter, block.text.length));
+      }
     }
 
-    this.renderer?.render(ranges, dimRanges);
+    this.renderer?.render(ranges, dimRanges, nextRanges);
+    this.updateProgress(block, index, chunks.length);
 
     if (scroll && ranges.length > 0) this.ensureVisible(block, ranges[0]);
   }
@@ -769,14 +1016,14 @@ class ChunkReaderContent {
     if (!rect || (rect.width === 0 && rect.height === 0)) return;
 
     const viewportHeight = window.innerHeight;
-    if (rect.top >= viewportHeight * 0.12 && rect.bottom <= viewportHeight * 0.88) return;
+    if (rect.top >= viewportHeight * 0.18 && rect.bottom <= viewportHeight * 0.72) return;
 
     const reduceMotion =
       typeof window.matchMedia === 'function' &&
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const behavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
 
-    const targetDelta = rect.top + rect.height / 2 - viewportHeight / 2;
+    const targetDelta = rect.top + rect.height / 2 - viewportHeight * 0.34;
     if (Number.isFinite(targetDelta) && Math.abs(targetDelta) > 1) {
       window.scrollBy({ top: targetDelta, behavior });
       return;
@@ -805,6 +1052,7 @@ class ChunkReaderContent {
       this.pacer?.pause();
       this.active = null;
       this.renderer?.clear();
+      this.widget?.setProgress(null);
       return;
     }
 
@@ -813,6 +1061,7 @@ class ChunkReaderContent {
       this.pacer?.pause();
       this.active = null;
       this.renderer?.clear();
+      this.widget?.setProgress(null);
       return;
     }
 

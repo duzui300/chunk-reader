@@ -10,6 +10,9 @@ import {
   isEngineType,
   isGranularity,
   isHexColor,
+  isHighlightStyle,
+  isHostDisabled,
+  normalizeHostname,
   normalizeSettings,
   saveSettings
 } from '../utils/storage';
@@ -23,11 +26,17 @@ function byId<T extends HTMLElement>(id: string): T {
 }
 
 const enabledInput = byId<HTMLInputElement>('enabled');
+const siteBar = byId<HTMLDivElement>('site-bar');
+const siteLabel = byId<HTMLSpanElement>('site-label');
+const toggleSiteButton = byId<HTMLButtonElement>('toggle-site');
 const engineInputs = [
   ...document.querySelectorAll<HTMLInputElement>('input[name="engine"]')
 ];
 const granularityInputs = [
   ...document.querySelectorAll<HTMLInputElement>('input[name="granularity"]')
+];
+const highlightStyleInputs = [
+  ...document.querySelectorAll<HTMLInputElement>('input[name="highlight-style"]')
 ];
 const openAIPanel = byId<HTMLDivElement>('openai-panel');
 const baseUrlInput = byId<HTMLInputElement>('base-url');
@@ -40,12 +49,15 @@ const testResult = byId<HTMLParagraphElement>('test-result');
 const wpmInput = byId<HTMLInputElement>('wpm');
 const wpmValue = byId<HTMLOutputElement>('wpm-value');
 const spotlightInput = byId<HTMLInputElement>('spotlight');
+const previewNextInput = byId<HTMLInputElement>('preview-next');
+const naturalPacingInput = byId<HTMLInputElement>('natural-pacing');
 const hoverHighlightInput = byId<HTMLInputElement>('hover-highlight');
 const keyboardNavigationInput = byId<HTMLInputElement>('keyboard-navigation');
 const swatchButtons = [...document.querySelectorAll<HTMLButtonElement>('.swatch')];
 const saveState = byId<HTMLSpanElement>('save-state');
 
 let settings: ExtensionSettings;
+let activeHostname: string | null = null;
 let pendingPatch: Partial<ExtensionSettings> = {};
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let testInProgress = false;
@@ -90,11 +102,27 @@ function renderSwatches(activeColor: string): void {
   }
 }
 
+function renderSiteBar(): void {
+  if (!activeHostname) {
+    siteBar.hidden = true;
+    return;
+  }
+
+  siteBar.hidden = false;
+  const paused = isHostDisabled(settings, activeHostname);
+  siteBar.classList.toggle('is-paused', paused);
+  siteLabel.textContent = paused ? `Paused on ${activeHostname}` : `Active on ${activeHostname}`;
+  toggleSiteButton.textContent = paused ? 'Resume site' : 'Pause site';
+}
+
 function hydrate(): void {
   enabledInput.checked = settings.enabled;
 
   for (const input of engineInputs) input.checked = input.value === settings.engine;
   for (const input of granularityInputs) input.checked = input.value === settings.granularity;
+  for (const input of highlightStyleInputs) {
+    input.checked = input.value === settings.highlightStyle;
+  }
 
   if (document.activeElement !== baseUrlInput) baseUrlInput.value = settings.openAIConfig.baseUrl;
   if (document.activeElement !== apiKeyInput) apiKeyInput.value = settings.openAIConfig.apiKey;
@@ -106,11 +134,14 @@ function hydrate(): void {
   wpmInput.value = String(settings.wpm);
   wpmValue.textContent = `${settings.wpm} WPM`;
   spotlightInput.checked = settings.spotlightMode;
+  previewNextInput.checked = settings.previewNextChunk;
+  naturalPacingInput.checked = settings.naturalPacing;
   hoverHighlightInput.checked = settings.hoverHighlight;
   keyboardNavigationInput.checked = settings.keyboardNavigation;
 
   renderSwatches(settings.themeColor);
   updateEnginePanel();
+  renderSiteBar();
 }
 
 function mergePatch(
@@ -172,9 +203,51 @@ async function testConnection(): Promise<void> {
   }
 }
 
+async function detectActiveHostname(): Promise<string | null> {
+  if (typeof chrome === 'undefined' || !chrome.tabs?.query) return null;
+  return new Promise<string | null>((resolve) => {
+    try {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        if (chrome.runtime.lastError) {
+          resolve(null);
+          return;
+        }
+        const url = tabs[0]?.url;
+        if (!url) {
+          resolve(null);
+          return;
+        }
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            resolve(null);
+            return;
+          }
+          resolve(normalizeHostname(parsed.hostname));
+        } catch {
+          resolve(null);
+        }
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 function bindEvents(): void {
   enabledInput.addEventListener('change', () => {
     queueSave({ enabled: enabledInput.checked }, 0);
+  });
+
+  toggleSiteButton.addEventListener('click', () => {
+    if (!activeHostname) return;
+    const paused = isHostDisabled(settings, activeHostname);
+    const disabledHosts = paused
+      ? settings.disabledHosts.filter((host) => host !== activeHostname)
+      : [...settings.disabledHosts, activeHostname];
+    settings = { ...settings, disabledHosts };
+    renderSiteBar();
+    queueSave({ disabledHosts }, 0);
   });
 
   for (const input of engineInputs) {
@@ -191,6 +264,14 @@ function bindEvents(): void {
       if (!input.checked) return;
       if (!isGranularity(input.value)) return;
       queueSave({ granularity: input.value }, 0);
+    });
+  }
+
+  for (const input of highlightStyleInputs) {
+    input.addEventListener('change', () => {
+      if (!input.checked) return;
+      if (!isHighlightStyle(input.value)) return;
+      queueSave({ highlightStyle: input.value }, 0);
     });
   }
 
@@ -224,6 +305,14 @@ function bindEvents(): void {
     queueSave({ spotlightMode: spotlightInput.checked }, 0);
   });
 
+  previewNextInput.addEventListener('change', () => {
+    queueSave({ previewNextChunk: previewNextInput.checked }, 0);
+  });
+
+  naturalPacingInput.addEventListener('change', () => {
+    queueSave({ naturalPacing: naturalPacingInput.checked }, 0);
+  });
+
   hoverHighlightInput.addEventListener('change', () => {
     queueSave({ hoverHighlight: hoverHighlightInput.checked }, 0);
   });
@@ -244,7 +333,9 @@ function bindEvents(): void {
 }
 
 async function init(): Promise<void> {
-  settings = await getSettings();
+  const [loadedSettings, hostname] = await Promise.all([getSettings(), detectActiveHostname()]);
+  settings = loadedSettings;
+  activeHostname = hostname;
   hydrate();
   bindEvents();
   setSaveState('Saved');

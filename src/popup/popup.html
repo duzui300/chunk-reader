@@ -43,6 +43,14 @@
         </label>
       </header>
 
+      <div id="site-bar" class="site-bar" hidden>
+        <div class="site-info">
+          <span id="site-dot" class="site-dot" aria-hidden="true"></span>
+          <span id="site-label" class="site-label">Active on site</span>
+        </div>
+        <button id="toggle-site" type="button" class="site-btn">Pause site</button>
+      </div>
+
       <section class="card">
         <h2>Chunking engine</h2>
         <div class="engine-list">
@@ -178,6 +186,28 @@
 
         <label class="toggle-row">
           <span>
+            <strong>Next-chunk preview</strong>
+            <small>Subtly tint the upcoming phrase to guide eye movement.</small>
+          </span>
+          <span class="switch small">
+            <input id="preview-next" type="checkbox" aria-label="Next-chunk preview" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <span>
+            <strong>Natural rhythm pacing</strong>
+            <small>Add subtle breathing pauses at punctuation and paragraph breaks.</small>
+          </span>
+          <span class="switch small">
+            <input id="natural-pacing" type="checkbox" aria-label="Natural rhythm pacing" />
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+          </span>
+        </label>
+
+        <label class="toggle-row">
+          <span>
             <strong>Hover highlight</strong>
             <small>Highlight phrases automatically as the mouse moves.</small>
           </span>
@@ -190,7 +220,7 @@
         <label class="toggle-row">
           <span>
             <strong>Keyboard navigation</strong>
-            <small>Step chunks with Arrow keys and toggle pacer with Space.</small>
+            <small>Arrow keys step chunks, Shift+Arrows jump paragraphs, Space paces.</small>
           </span>
           <span class="switch small">
             <input
@@ -201,6 +231,18 @@
             <span class="switch-track"><span class="switch-thumb"></span></span>
           </span>
         </label>
+
+        <h2 class="section-title">Highlight style</h2>
+        <div class="segmented two-col" role="radiogroup" aria-label="Highlight style">
+          <label>
+            <input type="radio" name="highlight-style" value="background" />
+            <span>Highlight<small>Soft tint</small></span>
+          </label>
+          <label>
+            <input type="radio" name="highlight-style" value="underline" />
+            <span>Underline<small>Minimal line</small></span>
+          </label>
+        </div>
 
         <h2 class="section-title">Highlight color</h2>
         <div id="theme-swatches" class="swatches" role="radiogroup" aria-label="Highlight color">
@@ -243,7 +285,9 @@
       </section>
 
       <footer class="footer">
-        <span><kbd>Alt</kbd> + <kbd>C</kbd> toggle on any page</span>
+        <span class="shortcuts-hint">
+          <kbd>Alt+C</kbd> toggle · <kbd>Space</kbd> pace · <kbd>←/→</kbd> step · <kbd>[/]</kbd> WPM
+        </span>
         <span id="save-state" class="save-state" aria-live="polite">Saved</span>
       </footer>
     </main>

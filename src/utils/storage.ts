@@ -3,7 +3,8 @@ import {
   DEFAULT_SETTINGS,
   type EngineType,
   type ExtensionSettings,
-  type Granularity
+  type Granularity,
+  type HighlightStyle
 } from '../chunker/types';
 import { isRecord } from '../chunker/utils/text';
 
@@ -11,6 +12,7 @@ const SETTINGS_KEY = 'settings';
 const DEFAULT_TIMEOUT_MS = 8000;
 const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 30000;
+const MAX_DISABLED_HOSTS = 200;
 
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
 
@@ -18,7 +20,11 @@ let memorySettings: ExtensionSettings = cloneSettings(DEFAULT_SETTINGS);
 let saveQueue: Promise<ExtensionSettings> = Promise.resolve(cloneSettings(DEFAULT_SETTINGS));
 
 function cloneSettings(settings: ExtensionSettings): ExtensionSettings {
-  return { ...settings, openAIConfig: { ...settings.openAIConfig } };
+  return {
+    ...settings,
+    disabledHosts: [...settings.disabledHosts],
+    openAIConfig: { ...settings.openAIConfig }
+  };
 }
 
 function getStorageArea(): chrome.storage.StorageArea | null {
@@ -40,8 +46,39 @@ export function isGranularity(value: unknown): value is Granularity {
   return value === 'short' || value === 'standard' || value === 'long';
 }
 
+export function isHighlightStyle(value: unknown): value is HighlightStyle {
+  return value === 'background' || value === 'underline';
+}
+
 export function isHexColor(value: unknown): value is string {
   return typeof value === 'string' && HEX_COLOR.test(value);
+}
+
+export function normalizeHostname(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase().replace(/^www\./, '');
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  return trimmed;
+}
+
+export function isHostDisabled(settings: ExtensionSettings, hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  if (!normalized) return false;
+  return settings.disabledHosts.includes(normalized);
+}
+
+function normalizeDisabledHosts(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    const normalized = normalizeHostname(item);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    result.push(normalized);
+    if (result.length >= MAX_DISABLED_HOSTS) break;
+  }
+  return result;
 }
 
 function clampTimeout(value: unknown): number {
@@ -71,10 +108,21 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
       ? input.granularity
       : DEFAULT_SETTINGS.granularity,
     themeColor: isHexColor(input.themeColor) ? input.themeColor : DEFAULT_SETTINGS.themeColor,
+    highlightStyle: isHighlightStyle(input.highlightStyle)
+      ? input.highlightStyle
+      : DEFAULT_SETTINGS.highlightStyle,
     spotlightMode:
       typeof input.spotlightMode === 'boolean'
         ? input.spotlightMode
         : DEFAULT_SETTINGS.spotlightMode,
+    previewNextChunk:
+      typeof input.previewNextChunk === 'boolean'
+        ? input.previewNextChunk
+        : DEFAULT_SETTINGS.previewNextChunk,
+    naturalPacing:
+      typeof input.naturalPacing === 'boolean'
+        ? input.naturalPacing
+        : DEFAULT_SETTINGS.naturalPacing,
     hoverHighlight:
       typeof input.hoverHighlight === 'boolean'
         ? input.hoverHighlight
@@ -84,6 +132,7 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
         ? input.keyboardNavigation
         : DEFAULT_SETTINGS.keyboardNavigation,
     wpm: clampWpm(input.wpm ?? DEFAULT_SETTINGS.wpm),
+    disabledHosts: normalizeDisabledHosts(input.disabledHosts),
     openAIConfig: {
       baseUrl,
       apiKey: typeof openAI.apiKey === 'string' ? openAI.apiKey : '',

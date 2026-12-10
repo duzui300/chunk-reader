@@ -1153,8 +1153,14 @@ function segmentWithDP(tokens: Token[], profile: Profile): Token[][] {
   if (n === 1) return [tokens];
 
   const prefixWords = new Array<number>(n + 1).fill(0);
+  const prefixCommas = new Array<number>(n + 1).fill(0);
+  const prefixStrongPunct = new Array<number>(n + 1).fill(0);
   for (let i = 0; i < n; i += 1) {
     prefixWords[i + 1] = prefixWords[i] + tokens[i].wordCount;
+    const isStrong = STRONG_PUNCT.test(tokens[i].post);
+    const isComma = !isStrong && COMMA_PUNCT.test(tokens[i].post);
+    prefixStrongPunct[i + 1] = prefixStrongPunct[i] + (isStrong ? 1 : 0);
+    prefixCommas[i + 1] = prefixCommas[i] + (isComma ? 1 : 0);
   }
 
   const breakCosts = new Array<number>(n + 1).fill(0);
@@ -1180,8 +1186,24 @@ function segmentWithDP(tokens: Token[], profile: Profile): Token[][] {
       const spanCost = lengthCost(words, profile, isSingleToken, singleBoundary);
       if (!Number.isFinite(spanCost)) continue;
 
+      // Penalize bridging across internal clause punctuation inside a single chunk,
+      // while still allowing compact short phrases like `"Wait," she whispered,`
+      // or short list pairs like `clarity, speed,`.
+      let internalPunctCost = 0;
+      if (end - start > 1) {
+        const internalStrong = prefixStrongPunct[end - 1] - prefixStrongPunct[start];
+        const internalCommas = prefixCommas[end - 1] - prefixCommas[start];
+        if (internalStrong > 0) {
+          internalPunctCost += internalStrong * 18;
+        }
+        if (internalCommas > 0 && words >= 4) {
+          const commaPenalty = profile.max <= 7 ? 12 : 6;
+          internalPunctCost += internalCommas * commaPenalty;
+        }
+      }
+
       const splitCost = start > 0 ? breakCosts[start] : 0;
-      const total = dp[start] + splitCost + spanCost;
+      const total = dp[start] + splitCost + spanCost + internalPunctCost;
 
       if (total < dp[end]) {
         dp[end] = total;
