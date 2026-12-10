@@ -4,12 +4,7 @@
 
 Chunk Reader highlights one idea unit at a time using the **CSS Custom Highlight API**, so web pages keep their original DOM, event listeners, and layout. Follow phrases with your mouse, step through chunks with the keyboard, or let the natural-rhythm auto-pacer pull your eyes forward at your target WPM.
 
-<!-- SCREENSHOT SLOT: Hero (1280x720) — Active chunk highlight + subtle next-chunk preview + floating pill on a clean English article -->
-<!-- Uncomment once docs/screenshots/hero-reading.png is added:
 ![Chunk Reader highlighting syntactic phrases on an English article](docs/screenshots/hero-reading.png)
--->
-> **[Screenshot placeholder: `docs/screenshots/hero-reading.png`]**
-> Active chunk highlight + parafoveal next-chunk preview + floating control pill on an English article.
 
 ## Why Chunk Reader
 
@@ -22,18 +17,27 @@ Chunk Reader highlights one idea unit at a time using the **CSS Custom Highlight
 
 ## Screenshots
 
-<!-- SCREENSHOT SLOT: Gallery — Uncomment each image once placed in docs/screenshots/ -->
-| Dark mode + Spotlight focus | Extension Popup |
-| :---: | :---: |
-| <!-- ![Dark mode with Spotlight focus](docs/screenshots/dark-mode-spotlight.png) --> **[Placeholder: `docs/screenshots/dark-mode-spotlight.png`]**<br>Adaptive dark-surface highlight with Spotlight dimming | <!-- ![Chunk Reader popup settings](docs/screenshots/popup-settings.png) --> **[Placeholder: `docs/screenshots/popup-settings.png`]**<br>Per-site pause bar, engine selector, Highlight/Underline style, and swatches |
+### Dark mode + Spotlight focus
 
-<!-- SCREENSHOT SLOT: Floating Pill (560x160)
-![Floating control pill with WPM, granularity, spotlight toggle, and reading progress bar](docs/screenshots/floating-pill.png)
--->
-> **[Screenshot placeholder: `docs/screenshots/floating-pill.png`]**
-> Draggable floating pill with play/pause, WPM, S/M/L granularity, Spotlight toggle, engine status dot, and hairline reading progress bar.
+Adaptive dark-surface highlight with parafoveal next-chunk preview and Spotlight paragraph dimming:
 
-See [docs/screenshots/README.md](docs/screenshots/README.md) for the exact screenshot checklist and dimensions.
+![Dark mode with Spotlight focus and adaptive highlight](docs/screenshots/dark-mode-spotlight.png)
+
+### Floating control pill
+
+Draggable pill with play/pause, ±25 WPM, S/M/L granularity, 1-click Spotlight toggle, engine status dot, and hairline reading progress bar:
+
+<p align="center">
+  <img src="docs/screenshots/floating-pill.png" alt="Floating control pill with WPM, granularity, spotlight toggle, and reading progress bar" width="420" />
+</p>
+
+### Extension popup
+
+Per-site pause bar, chunking engine selector, granularity, natural-rhythm pacing, Highlight/Underline style, and color swatches:
+
+<p align="center">
+  <img src="docs/screenshots/popup-settings.png" alt="Chunk Reader popup settings" width="360" />
+</p>
 
 ## Quick start
 
