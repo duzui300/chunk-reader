@@ -42,7 +42,9 @@ Offsets come from compromise's term offsets (adjusted for opening quotes/bracket
 
 ### 3. Zero-DOM-mutation rendering
 
-The active chunk is a `Range` stored in a `Highlight` registered on `CSS.highlights`. Nothing is wrapped, split, or inserted into host text. Theme rules live in a constructed stylesheet assigned to `document.adoptedStyleSheets`, which avoids injecting a `<style>` element and is not blocked by most page CSPs. Spotlight mode registers a second highlight over the rest of the paragraph, while the active range stays in the first highlight.
+The active chunk, optional parafoveal next-chunk preview, and Spotlight dim regions are `Range`s stored in three `Highlight`s registered on `CSS.highlights` with explicit `priority` ordering (`dim: 1`, `next: 2`, `active: 3`). Nothing is wrapped, split, or inserted into host text. Theme rules live in a constructed stylesheet assigned to `document.adoptedStyleSheets`, which avoids injecting a `<style>` element and is not blocked by most page CSPs.
+
+`ChunkHighlightRenderer` supports both `background` and `underline` highlight styles and inspects the active block's effective background luminance (`isDarkCssColor`) to switch between pastel light-page fills and low-glare translucent dark-page fills automatically.
 
 Trade-off: Chrome/Edge 105+ only. There is no `<mark>` fallback because a fallback would violate the zero-mutation requirement.
 
@@ -56,7 +58,7 @@ The engine's LRU-200 cache and in-flight map sit in front of the transport, whil
 
 ### 5. Block discovery and offset mapping
 
-`DomLocator` walks text and element nodes once, groups accepted text nodes by the nearest paragraph-like ancestor, tracks contiguous `groupId` boundaries and virtual space separators around `<br>` and skipped inline nodes (`<code>`, `<kbd>`, `<samp>`, math formulas), filters hidden/navigation/code/1px offscreen regions and predominantly non-Latin text, and builds a `BlockTextMap`. Chunk offsets are translated to one or more DOM `Range`s (`toRanges`) so excluded inline elements inside a paragraph are never highlighted; mouse positions are translated back through `caretPositionFromPoint` / `caretRangeFromPoint`.
+`DomLocator` walks text and element nodes once, groups accepted text nodes by the nearest paragraph-like ancestor, tracks contiguous `groupId` boundaries and virtual space separators around `<br>` and skipped inline nodes (`<code>`, `<kbd>`, `<samp>`, citation superscripts, math formulas), filters hidden/navigation/ARIA landmark/code/1px offscreen regions and predominantly non-Latin text, and builds a `BlockTextMap`. Chunk offsets are translated to one or more DOM `Range`s (`toRanges`) so excluded inline elements inside a paragraph are never highlighted; mouse positions are translated back through `caretPositionFromPoint` / `caretRangeFromPoint`. `findViewportBlockIndex` locates the first visible readable block so keyboard stepping and auto-pacing start where the reader is looking rather than jumping to the top of the page.
 
 Trade-off: open shadow roots and iframes are not traversed. Supporting them requires injecting per-frame and recursive shadow-root walking, which is deferred.
 
@@ -68,7 +70,7 @@ Trade-off: two bundlers. The alternative (a dedicated extension plugin) adds a d
 
 ### 7. Pacing and navigation
 
-`Pacer` is a dumb WPM timer: it only schedules the next tick and reports running state. The content controller serializes all navigation through a promise chain, so keyboard input and pacer ticks never race. Each tick awaits chunking of the next block, then schedules the next delay based on the new chunk's word count. The controller prefetches the following block to hide AI latency.
+`Pacer` is a dumb WPM timer: it only schedules the next tick and reports running state. Dwell timing is computed by a pure `computeChunkDelayMs` helper that supports both exact linear WPM timing and **natural rhythm pacing** (gentle word-length weighting plus breathing pauses at commas, sentence endings, and paragraph transitions). The content controller serializes all chunk and paragraph navigation through a promise chain, guards against accidental mouse jitter after keyboard stepping, supports click-to-anchor on plain readable text, honors per-site pause entries (`disabledHosts`), and prefetches the following block to hide AI latency.
 
 ## Known residual risks
 

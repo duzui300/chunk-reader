@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Parafoveal **Next-chunk preview** (`::highlight(chunk-reader-next)`) to subtly guide eye movement to the upcoming phrase, with explicit `Highlight.priority` layering (`dim: 1`, `next: 2`, `active: 3`).
+- Automatic **dark-surface highlight adaptation** (`isDarkCssColor`) so highlights switch to low-glare translucent tints on dark-mode sites.
+- **Highlight style** selector in the popup (`Highlight` soft tint vs `Underline` minimal line).
+- **Natural rhythm pacing** (`computeChunkDelayMs`) adding subtle breathing pauses at commas, sentence endings, and paragraph breaks plus gentle word-length weighting (toggleable in the popup).
+- **Per-site pause** (`disabledHosts`) in the popup so users can mute Chunk Reader on specific hostnames without toggling it off globally; pressing `Alt+C` on a paused site resumes it immediately.
+- **Viewport-aware start** (`DomLocator.findViewportBlockIndex`), **click-to-anchor** on plain readable text, **hover jitter guard** after keyboard navigation, paragraph jumping (`Shift+ArrowRight`/`Shift+ArrowLeft`), live WPM shortcuts (`[`/`]`, plus `ArrowUp`/`ArrowDown` while pacing), and Spotlight shortcut (`S` while reading).
+- Floating pill upgrades: Trusted-Types-safe inline SVG icons, 1-click Spotlight toggle, hairline 2px reading progress bar, and per-tab layout persistence in `sessionStorage`.
 - Keyboard navigation toggle in the popup (enabled by default). When disabled, the content script leaves `ArrowLeft`/`ArrowRight` and `Space` to the browser for native scrolling and caret navigation.
 - Hover highlight toggle in the popup so users can opt out of mouse-follow highlighting when using keyboard/pacer-only reading.
 - Configurable OpenAI request timeout (1,000–30,000 ms) in the popup settings panel.
@@ -15,6 +22,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Added prefix-summed internal punctuation crossing penalties to `LocalRuleChunker`'s 1D DP pass so chunks break cleanly at clause-ending commas instead of bridging across clauses.
+- Expanded `DomLocator` exclusions to skip Wikipedia-style citation superscripts (`sup.reference`, `sup[id^="cite"]`) and ARIA chrome landmarks (`navigation`, `banner`, `contentinfo`, `complementary`, `menu`, `toolbar`).
+- Calibrated auto-scroll comfort zone to `18%–72%` of the viewport, scrolling smoothly to `34%` from the top for calmer long-form pacing.
 - Overhauled `LocalRuleChunker` to use `compromise/two` (reducing `content.js` bundle size), merge contraction verb/punctuation metadata, preserve leading opening quotes/brackets and hyphenated compounds, disambiguate infinitive `to`/prepositions/relative `that`/multi-word connectors, and segment phrases via 1D dynamic programming boundary scoring.
 - Updated `countWords` so decimals, comma-grouped numbers, dotted acronyms, hyphenated compounds, and URLs each count as one reading unit.
 - Updated `DomLocator` and `ChunkHighlightRenderer` to emit separate DOM `Range`s around skipped inline elements (`<code>`, `<kbd>`, `<samp>`, `<br>`) and avoid highlighting hidden/1px screen-reader-only nodes.
