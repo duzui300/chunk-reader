@@ -237,6 +237,7 @@ export class OpenAICompatibleChunker implements IChunkerEngine {
     'Custom OpenAI-compatible endpoint (OpenAI, DeepSeek, Ollama, LM Studio, ...) with LRU caching and automatic local fallback.';
 
   private config: OpenAIConfig;
+  private configVersion = 0;
   private readonly transport: CompletionTransport;
   private readonly cache = new LRUCache<string, TextChunk[]>(CACHE_CAPACITY);
   private readonly inFlight = new Map<string, Promise<TextChunk[]>>();
@@ -248,7 +249,9 @@ export class OpenAICompatibleChunker implements IChunkerEngine {
 
   updateConfig(config: OpenAIConfig): void {
     this.config = { ...config };
+    this.configVersion += 1;
     this.cache.clear();
+    this.inFlight.clear();
   }
 
   async chunk(text: string, options: ChunkOptions): Promise<TextChunk[]> {
@@ -268,15 +271,18 @@ export class OpenAICompatibleChunker implements IChunkerEngine {
     const pending = this.inFlight.get(key);
     if (pending) return cloneChunks(await pending);
 
+    const version = this.configVersion;
     const promise = this.requestChunks(text, options.granularity);
     this.inFlight.set(key, promise);
 
     try {
       const chunks = await promise;
-      this.cache.set(key, cloneChunks(chunks));
+      if (version === this.configVersion) {
+        this.cache.set(key, cloneChunks(chunks));
+      }
       return cloneChunks(chunks);
     } finally {
-      this.inFlight.delete(key);
+      if (this.inFlight.get(key) === promise) this.inFlight.delete(key);
     }
   }
 

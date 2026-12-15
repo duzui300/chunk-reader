@@ -186,9 +186,11 @@ class ChunkReaderContent {
   private runtimeInitialized = false;
   private active: ActiveChunk | null = null;
   private enabled = false;
+  private pendingWpm: number | null = null;
   private pacingStartPending = false;
   private pacingStartId = 0;
   private rechunkGeneration = 0;
+  private navigationGeneration = 0;
   private navChain: Promise<void> = Promise.resolve();
   private mutationObserver: MutationObserver | null = null;
   private pointRequestId = 0;
@@ -205,10 +207,11 @@ class ChunkReaderContent {
     this.rescan();
   }, RESCAN_DEBOUNCE_MS);
 
-  private readonly saveWpm = debounce((wpm: number): void => {
-    void saveSettings({ wpm }).catch((error: unknown) => {
-      console.warn('[Chunk Reader] Failed to save reading speed:', toErrorMessage(error));
-    });
+  private readonly saveWpm = debounce((): void => {
+    const wpm = this.pendingWpm;
+    if (wpm === null) return;
+    this.pendingWpm = null;
+    this.persistSettings({ wpm }, 'save reading speed');
   }, 500);
 
   private readonly handleMouseMove = rafThrottle((event: MouseEvent): void => {
@@ -302,6 +305,7 @@ class ChunkReaderContent {
 
     if (event.key === 'Escape' && !event.shiftKey) {
       this.cancelPendingPacingStart();
+      this.cancelInFlightNavigation();
       this.pacer?.pause();
       this.active = null;
       this.renderer?.clear();
@@ -404,6 +408,10 @@ class ChunkReaderContent {
     this.cancelPendingPacingStart();
   }
 
+  private cancelInFlightNavigation(): void {
+    this.navigationGeneration += 1;
+  }
+
   private installGlobalListeners(): void {
     document.addEventListener('keydown', this.handleKeyDown, true);
 
@@ -437,6 +445,7 @@ class ChunkReaderContent {
       },
       (running) => {
         this.widget?.setPlaying(running);
+        if (!running) this.cancelInFlightNavigation();
       },
       this.settings.naturalPacing
     );
@@ -532,9 +541,7 @@ class ChunkReaderContent {
       const disabledHosts = this.settings.disabledHosts.filter((entry) => entry !== host);
       this.settings = { ...this.settings, disabledHosts };
       this.activate();
-      void saveSettings({ disabledHosts }).catch((error: unknown) => {
-        console.warn('[Chunk Reader] Failed to update paused sites:', toErrorMessage(error));
-      });
+      this.persistSettings({ disabledHosts }, 'update paused sites');
       return;
     }
 
@@ -544,9 +551,7 @@ class ChunkReaderContent {
     if (this.shouldBeActive(this.settings)) this.activate();
     else this.deactivate();
 
-    void saveSettings({ enabled }).catch((error: unknown) => {
-      console.warn('[Chunk Reader] Failed to save enabled state:', toErrorMessage(error));
-    });
+    this.persistSettings({ enabled }, 'save enabled state');
   }
 
   private toggleSpotlight(): void {
@@ -556,9 +561,7 @@ class ChunkReaderContent {
     this.widget?.setSpotlight(spotlightMode);
     this.refreshActiveRender();
 
-    void saveSettings({ spotlightMode }).catch((error: unknown) => {
-      console.warn('[Chunk Reader] Failed to save spotlight setting:', toErrorMessage(error));
-    });
+    this.persistSettings({ spotlightMode }, 'save spotlight setting');
   }
 
   private applySettings(next: ExtensionSettings): void {
@@ -643,9 +646,22 @@ class ChunkReaderContent {
     if (value !== this.settings.wpm) {
       this.settings = { ...this.settings, wpm: value };
       this.pacer?.setWpm(value);
-      this.saveWpm(value);
+      this.pendingWpm = value;
+      this.saveWpm();
     }
     this.widget?.setWpm(value);
+  }
+
+  private persistSettings(patch: Partial<ExtensionSettings>, label: string): void {
+    let payload = patch;
+    if (this.pendingWpm !== null) {
+      payload = { ...patch, wpm: this.pendingWpm };
+      this.pendingWpm = null;
+      this.saveWpm.cancel();
+    }
+    void saveSettings(payload).catch((error: unknown) => {
+      console.warn(`[Chunk Reader] Failed to ${label}:`, toErrorMessage(error));
+    });
   }
 
   private changeGranularity(granularity: Granularity): void {
@@ -659,9 +675,7 @@ class ChunkReaderContent {
     this.widget?.setGranularity(granularity);
     void this.rechunkActive();
 
-    void saveSettings({ granularity }).catch((error: unknown) => {
-      console.warn('[Chunk Reader] Failed to save granularity:', toErrorMessage(error));
-    });
+    this.persistSettings({ granularity }, 'save granularity');
   }
 
   private async rechunkActive(): Promise<void> {
@@ -870,8 +884,10 @@ class ChunkReaderContent {
   }
 
   private async handlePacerTick(): Promise<void> {
-    const moved = await this.navigate(1);
     if (!this.pacer?.isRunning) return;
+    const generation = this.navigationGeneration;
+    const moved = await this.navigate(1);
+    if (!this.pacer?.isRunning || generation !== this.navigationGeneration) return;
 
     if (!moved || !this.active) {
       this.pacer.pause();
@@ -883,7 +899,8 @@ class ChunkReaderContent {
   }
 
   private navigate(delta: number): Promise<boolean> {
-    const run = this.navChain.then(() => this.performStep(delta));
+    const generation = this.navigationGeneration;
+    const run = this.navChain.then(() => this.performStep(delta, generation));
     this.navChain = run.then(
       () => undefined,
       () => undefined
@@ -892,7 +909,8 @@ class ChunkReaderContent {
   }
 
   private navigateBlock(delta: number): Promise<boolean> {
-    const run = this.navChain.then(() => this.performBlockStep(delta));
+    const generation = this.navigationGeneration;
+    const run = this.navChain.then(() => this.performBlockStep(delta, generation));
     this.navChain = run.then(
       () => undefined,
       () => undefined
@@ -900,8 +918,8 @@ class ChunkReaderContent {
     return run;
   }
 
-  private async performBlockStep(delta: number): Promise<boolean> {
-    if (!this.enabled) return false;
+  private async performBlockStep(delta: number, generation: number): Promise<boolean> {
+    if (!this.enabled || generation !== this.navigationGeneration) return false;
     const blocks = this.locator.getBlocks();
     if (blocks.length === 0) return false;
 
@@ -909,8 +927,9 @@ class ChunkReaderContent {
     let startIndex: number;
 
     if (!this.active) {
-      startIndex = this.locator.findViewportBlockIndex();
-      if (startIndex < 0) startIndex = direction > 0 ? 0 : blocks.length - 1;
+      const viewportIndex = this.locator.findViewportBlockIndex();
+      startIndex =
+        viewportIndex >= 0 ? viewportIndex + direction : direction > 0 ? 0 : blocks.length - 1;
     } else {
       const currentIdx = blocks.findIndex((b) => b.element === this.active?.block.element);
       startIndex =
@@ -920,7 +939,7 @@ class ChunkReaderContent {
     for (let i = startIndex; i >= 0 && i < blocks.length; i += direction) {
       const block = blocks[i];
       const chunks = await this.tryGetChunks(block);
-      if (!this.enabled) return false;
+      if (!this.enabled || generation !== this.navigationGeneration) return false;
       if (chunks.length === 0) continue;
       this.setActive(block, chunks, 0, true);
       return true;
@@ -928,8 +947,8 @@ class ChunkReaderContent {
     return false;
   }
 
-  private async performStep(delta: number): Promise<boolean> {
-    if (!this.enabled) return false;
+  private async performStep(delta: number, generation: number): Promise<boolean> {
+    if (!this.enabled || generation !== this.navigationGeneration) return false;
 
     const blocks = this.locator.getBlocks();
     if (blocks.length === 0) return false;
@@ -942,7 +961,7 @@ class ChunkReaderContent {
       for (let i = startIndex; i >= 0 && i < blocks.length; i += direction) {
         const block = blocks[i];
         const chunks = await this.tryGetChunks(block);
-        if (!this.enabled) return false;
+        if (!this.enabled || generation !== this.navigationGeneration) return false;
         if (chunks.length === 0) continue;
 
         const index = delta >= 0 ? 0 : chunks.length - 1;
@@ -973,7 +992,7 @@ class ChunkReaderContent {
     for (let index = startIndex; index >= 0 && index < blocks.length; index += direction) {
       const block = blocks[index];
       const chunks = await this.tryGetChunks(block);
-      if (!this.enabled) return false;
+      if (!this.enabled || generation !== this.navigationGeneration) return false;
       if (chunks.length === 0) continue;
 
       const chunkIndex = delta > 0 ? 0 : chunks.length - 1;

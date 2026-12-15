@@ -60,6 +60,7 @@ let settings: ExtensionSettings;
 let activeHostname: string | null = null;
 let pendingPatch: Partial<ExtensionSettings> = {};
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let saveRevision = 0;
 let testInProgress = false;
 
 function setSaveState(text: string): void {
@@ -156,6 +157,7 @@ function mergePatch(
 
 function queueSave(patch: Partial<ExtensionSettings>, delayMs = 200): void {
   pendingPatch = mergePatch(pendingPatch, patch);
+  saveRevision += 1;
   if (saveTimer !== null) clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     void flushSave();
@@ -172,12 +174,16 @@ async function flushSave(): Promise<void> {
   pendingPatch = {};
   if (Object.keys(patch).length === 0) return;
 
+  const revision = saveRevision;
   setSaveState('Saving…');
   try {
-    settings = await saveSettings(patch);
+    const saved = await saveSettings(patch);
+    if (revision !== saveRevision) return;
+    settings = saved;
     hydrate();
     setSaveState('Saved');
   } catch (error) {
+    if (revision !== saveRevision) return;
     setSaveState('Save failed');
     console.error('[Chunk Reader] Failed to save settings:', toErrorMessage(error));
   }
