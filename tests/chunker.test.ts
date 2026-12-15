@@ -607,6 +607,26 @@ describe('Pacer', () => {
     pacer.pause();
   });
 
+  it('does not schedule another tick when speed changes while the controller is advancing', () => {
+    const { pacer, onAdvance } = createPacer(300);
+
+    pacer.start(4); // 4 words at 300 WPM = 800 ms
+    vi.advanceTimersByTime(800);
+    expect(onAdvance).toHaveBeenCalledTimes(1);
+
+    pacer.setWpm(600);
+    vi.advanceTimersByTime(2000);
+    expect(onAdvance).toHaveBeenCalledTimes(1);
+
+    pacer.schedule(4); // 4 words at 600 WPM = 400 ms
+    vi.advanceTimersByTime(399);
+    expect(onAdvance).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(onAdvance).toHaveBeenCalledTimes(2);
+
+    pacer.pause();
+  });
+
   it('cancels pending timers on pause and does not schedule while paused', () => {
     const { pacer, onAdvance, states } = createPacer(300);
 
