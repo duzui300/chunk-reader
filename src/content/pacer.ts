@@ -83,6 +83,7 @@ export function computeChunkDelayMs(
 export class Pacer {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  private awaitingSchedule = false;
   private wpm: number;
   private naturalPacing: boolean;
   private currentChunk: PacingChunk = { wordCount: 1 };
@@ -107,12 +108,12 @@ export class Pacer {
 
   setWpm(wpm: number): void {
     this.wpm = clampWpm(wpm);
-    if (this.running) this.schedule(this.currentChunk);
+    if (this.running && !this.awaitingSchedule) this.schedule(this.currentChunk);
   }
 
   setNaturalPacing(enabled: boolean): void {
     this.naturalPacing = enabled;
-    if (this.running) this.schedule(this.currentChunk);
+    if (this.running && !this.awaitingSchedule) this.schedule(this.currentChunk);
   }
 
   start(chunk: number | PacingChunk): void {
@@ -124,19 +125,24 @@ export class Pacer {
 
   schedule(chunk: number | PacingChunk): void {
     if (!this.running) return;
+    this.awaitingSchedule = false;
     this.currentChunk = toPacingChunk(chunk);
     this.clearTimer();
 
     const delay = computeChunkDelayMs(this.currentChunk, this.wpm, this.naturalPacing);
     this.timer = setTimeout(() => {
       this.timer = null;
-      if (this.running) this.onAdvance();
+      if (this.running) {
+        this.awaitingSchedule = true;
+        this.onAdvance();
+      }
     }, delay);
   }
 
   pause(): void {
     if (!this.running && this.timer === null) return;
     this.running = false;
+    this.awaitingSchedule = false;
     this.clearTimer();
     this.onStateChange?.(false);
   }

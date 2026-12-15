@@ -56,14 +56,17 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
   }
 
   if (record.type === MESSAGE_COMPLETION) {
-    void handleCompletion(record.request).then((response) => {
+    void handleCompletion(record.request, sender).then((response) => {
       sendResponse(response);
     });
     return true;
   }
 });
 
-async function handleCompletion(request: unknown): Promise<CompletionResponse> {
+async function handleCompletion(
+  request: unknown,
+  sender: chrome.runtime.MessageSender
+): Promise<CompletionResponse> {
   let resolved: ChatCompletionRequest | null = null;
 
   const proxy = parseProxyCompletionRequest(request);
@@ -78,7 +81,7 @@ async function handleCompletion(request: unknown): Promise<CompletionResponse> {
       temperature: proxy.temperature,
       maxTokens: proxy.maxTokens
     };
-  } else {
+  } else if (!sender.tab) {
     resolved = parseChatCompletionRequest(request);
   }
 

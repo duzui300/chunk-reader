@@ -187,6 +187,8 @@ class ChunkReaderContent {
   private active: ActiveChunk | null = null;
   private enabled = false;
   private pacingStartPending = false;
+  private pacingStartId = 0;
+  private rechunkGeneration = 0;
   private navChain: Promise<void> = Promise.resolve();
   private mutationObserver: MutationObserver | null = null;
   private pointRequestId = 0;
@@ -242,7 +244,10 @@ class ChunkReaderContent {
   };
 
   private readonly handleVisibilityChange = (): void => {
-    if (document.hidden) this.pacer?.pause();
+    if (document.hidden) {
+      this.cancelPendingPacingStart();
+      this.pacer?.pause();
+    }
   };
 
   private readonly handleStorageChanged = (
@@ -296,6 +301,7 @@ class ChunkReaderContent {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
 
     if (event.key === 'Escape' && !event.shiftKey) {
+      this.cancelPendingPacingStart();
       this.pacer?.pause();
       this.active = null;
       this.renderer?.clear();
@@ -394,6 +400,8 @@ class ChunkReaderContent {
   private lockHoverAfterKeyboard(): void {
     this.hoverLockedByKeyboard = true;
     this.hoverLockOrigin = null;
+    this.pointRequestId += 1;
+    this.cancelPendingPacingStart();
   }
 
   private installGlobalListeners(): void {
@@ -503,6 +511,7 @@ class ChunkReaderContent {
     this.enabled = false;
     this.scheduleRescan.cancel();
     this.mutationObserver?.disconnect();
+    this.cancelPendingPacingStart();
     this.pacer?.pause();
     this.active = null;
     this.renderer?.clear();
@@ -659,7 +668,7 @@ class ChunkReaderContent {
     const active = this.active;
     if (!active) return;
 
-    const offset = active.chunks[active.index]?.startOffset ?? 0;
+    const generation = ++this.rechunkGeneration;
     const element = active.block.element;
 
     let chunks: TextChunk[];
@@ -669,9 +678,12 @@ class ChunkReaderContent {
       return;
     }
 
+    if (generation !== this.rechunkGeneration) return;
+
     const current = this.active;
     if (!current || current.block.element !== element) return;
 
+    const offset = current.chunks[current.index]?.startOffset ?? 0;
     const index = findChunkIndex(chunks, offset);
     if (index < 0) {
       this.active = null;
@@ -817,25 +829,43 @@ class ChunkReaderContent {
       this.pacer.pause();
       return;
     }
+    if (this.pacingStartPending) {
+      this.cancelPendingPacingStart();
+      return;
+    }
     void this.startPacing();
+  }
+
+  private cancelPendingPacingStart(): void {
+    if (!this.pacingStartPending) return;
+    this.pacingStartId += 1;
+    this.pacingStartPending = false;
   }
 
   private async startPacing(): Promise<void> {
     if (!this.enabled || !this.pacer || this.pacer.isRunning || this.pacingStartPending) return;
 
+    const startId = ++this.pacingStartId;
     this.pacingStartPending = true;
     try {
       if (!this.active) {
         const moved = await this.navigate(1);
-        if (!moved) return;
+        if (!moved || startId !== this.pacingStartId) return;
       }
 
-      if (!this.enabled || !this.active || this.pacer.isRunning) return;
+      if (
+        !this.enabled ||
+        !this.active ||
+        this.pacer.isRunning ||
+        startId !== this.pacingStartId
+      ) {
+        return;
+      }
 
       this.pacer.start(this.pacingPayload(this.active));
       this.prefetchNextBlock();
     } finally {
-      this.pacingStartPending = false;
+      if (startId === this.pacingStartId) this.pacingStartPending = false;
     }
   }
 
@@ -890,6 +920,7 @@ class ChunkReaderContent {
     for (let i = startIndex; i >= 0 && i < blocks.length; i += direction) {
       const block = blocks[i];
       const chunks = await this.tryGetChunks(block);
+      if (!this.enabled) return false;
       if (chunks.length === 0) continue;
       this.setActive(block, chunks, 0, true);
       return true;
@@ -911,6 +942,7 @@ class ChunkReaderContent {
       for (let i = startIndex; i >= 0 && i < blocks.length; i += direction) {
         const block = blocks[i];
         const chunks = await this.tryGetChunks(block);
+        if (!this.enabled) return false;
         if (chunks.length === 0) continue;
 
         const index = delta >= 0 ? 0 : chunks.length - 1;
@@ -941,6 +973,7 @@ class ChunkReaderContent {
     for (let index = startIndex; index >= 0 && index < blocks.length; index += direction) {
       const block = blocks[index];
       const chunks = await this.tryGetChunks(block);
+      if (!this.enabled) return false;
       if (chunks.length === 0) continue;
 
       const chunkIndex = delta > 0 ? 0 : chunks.length - 1;
