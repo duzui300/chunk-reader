@@ -16,7 +16,9 @@ const state = {
   hitTest: null as null | ((x: number, y: number) => any),
   hitOffset: 0,
   activeEngineId: 'local-rule' as string,
+  viewportIndex: 0,
   savedPatches: [] as any[],
+  storageChangeListeners: [] as Array<(changes: any, areaName: string) => void>,
   keydownHandlers: [] as Array<(e: any) => void>,
   mousemoveHandlers: [] as Array<(e: any) => void>,
   clickHandlers: [] as Array<(e: any) => void>,
@@ -45,7 +47,7 @@ vi.mock('../src/content/dom-locator', () => {
   class DomLocator {
     refresh = vi.fn();
     getBlocks() { return state.blocks; }
-    findViewportBlockIndex() { return 0; }
+    findViewportBlockIndex() { return state.viewportIndex; }
     hitTest(x: number, y: number) { return state.hitTest ? state.hitTest(x, y) : null; }
     blockForNode() { return null; }
   }
@@ -187,7 +189,9 @@ beforeEach(() => {
   state.hitTest = null;
   state.hitOffset = 0;
   state.activeEngineId = 'local-rule';
+  state.viewportIndex = 0;
   state.savedPatches = [];
+  state.storageChangeListeners = [];
   state.keydownHandlers = [];
   state.mousemoveHandlers = [];
   state.clickHandlers = [];
@@ -352,5 +356,144 @@ describe('content harness', () => {
     blockDeferred.resolve({ chunks: chunks(['Block zero', 0, 10]), engineId: 'local-rule', engineName: 'Local' });
     await flush();
     expect(pacerInstances[0].starts).toHaveLength(0);
+  });
+
+  it('jumps to the next paragraph from the viewport block when nothing is active', async () => {
+    const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
+    const b1 = makeBlock('b1', 'Block one text long enough for english readers here.');
+    const b2 = makeBlock('b2', 'Block two text long enough for english readers here.');
+    state.blocks = [b0, b1, b2];
+    state.viewportIndex = 1;
+    state.chunkHandler = async (_text: string) => ({
+      chunks: chunks(['Block', 0, 5]),
+      engineId: 'local-rule',
+      engineName: 'Local',
+    });
+    await loadContent();
+    state.keydownHandlers[0](keyEvent('ArrowRight', { shiftKey: true }));
+    await flush();
+    expect(rendererInstances[0].renders.at(-1).active[0].blockId).toBe('b2');
+  });
+
+  it('jumps to the previous paragraph from the viewport block when nothing is active', async () => {
+    const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
+    const b1 = makeBlock('b1', 'Block one text long enough for english readers here.');
+    const b2 = makeBlock('b2', 'Block two text long enough for english readers here.');
+    state.blocks = [b0, b1, b2];
+    state.viewportIndex = 1;
+    state.chunkHandler = async (_text: string) => ({
+      chunks: chunks(['Block', 0, 5]),
+      engineId: 'local-rule',
+      engineName: 'Local',
+    });
+    await loadContent();
+    state.keydownHandlers[0](keyEvent('ArrowLeft', { shiftKey: true }));
+    await flush();
+    expect(rendererInstances[0].renders.at(-1).active[0].blockId).toBe('b0');
+  });
+
+  it('does not apply an in-flight pacer tick after Escape clears the highlight', async () => {
+    const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
+    const b1 = makeBlock('b1', 'Block one text long enough for english readers here.');
+    state.blocks = [b0, b1];
+    const b1Deferred = deferred<any>();
+    state.chunkHandler = async (text: string) => {
+      if (text === b0.text) {
+        return { chunks: chunks(['Block zero', 0, 10]), engineId: 'local-rule', engineName: 'Local' };
+      }
+      if (text === b1.text) return b1Deferred.promise;
+      throw new Error('unexpected block ' + text);
+    };
+    await loadContent();
+    state.keydownHandlers[0](keyEvent('ArrowRight'));
+    await flush();
+    expect(rendererInstances[0].renders.at(-1).active[0].blockId).toBe('b0');
+    state.keydownHandlers[0](keyEvent(' '));
+    await flush();
+    expect(pacerInstances[0].starts).toHaveLength(1);
+
+    pacerInstances[0].onAdvance();
+    await flush();
+    state.keydownHandlers[0](keyEvent('Escape'));
+    await flush();
+    expect(rendererInstances[0].cleared).toBe(1);
+    const rendersAfterEscape = rendererInstances[0].renders.length;
+
+    b1Deferred.resolve({ chunks: chunks(['Block one', 0, 9]), engineId: 'local-rule', engineName: 'Local' });
+    await flush();
+    expect(rendererInstances[0].renders.length).toBe(rendersAfterEscape);
+    expect(pacerInstances[0].scheduled).toHaveLength(0);
+  });
+
+  it('does not apply an in-flight pacer tick after Space pauses pacing', async () => {
+    const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
+    const b1 = makeBlock('b1', 'Block one text long enough for english readers here.');
+    state.blocks = [b0, b1];
+    const b1Deferred = deferred<any>();
+    state.chunkHandler = async (text: string) => {
+      if (text === b0.text) {
+        return { chunks: chunks(['Block zero', 0, 10]), engineId: 'local-rule', engineName: 'Local' };
+      }
+      if (text === b1.text) return b1Deferred.promise;
+      throw new Error('unexpected block ' + text);
+    };
+    await loadContent();
+    state.keydownHandlers[0](keyEvent('ArrowRight'));
+    await flush();
+    expect(rendererInstances[0].renders.at(-1).active[0].blockId).toBe('b0');
+    state.keydownHandlers[0](keyEvent(' '));
+    await flush();
+    expect(pacerInstances[0].starts).toHaveLength(1);
+
+    pacerInstances[0].onAdvance();
+    await flush();
+    state.keydownHandlers[0](keyEvent(' '));
+    await flush();
+    expect(pacerInstances[0].isRunning).toBe(false);
+    const rendersAfterPause = rendererInstances[0].renders.length;
+
+    b1Deferred.resolve({ chunks: chunks(['Block one', 0, 9]), engineId: 'local-rule', engineName: 'Local' });
+    await flush();
+    expect(rendererInstances[0].renders.length).toBe(rendersAfterPause);
+  });
+
+  it('keeps a debounced WPM change when an immediate settings save echoes the old WPM', async () => {
+    const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
+    state.blocks = [b0];
+    state.chunkHandler = async () => ({
+      chunks: chunks(['Block zero', 0, 10]),
+      engineId: 'local-rule',
+      engineName: 'Local',
+    });
+    (globalThis as any).chrome = {
+      storage: {
+        onChanged: {
+          addListener: (fn: (changes: any, areaName: string) => void) => {
+            state.storageChangeListeners.push(fn);
+          },
+        },
+      },
+    };
+    await loadContent();
+    expect(state.storageChangeListeners).toHaveLength(1);
+
+    vi.useFakeTimers();
+    try {
+      widgetInstances[0].callbacks.onWpmChange(350);
+      expect(widgetInstances[0].state.wpm).toBe(350);
+      expect(pacerInstances[0].wpm).toBe(350);
+
+      widgetInstances[0].callbacks.onGranularityChange('short');
+      state.storageChangeListeners[0](
+        { settings: { newValue: structuredClone(state.settings) } },
+        'local'
+      );
+
+      expect(widgetInstances[0].state.wpm).toBe(350);
+      expect(pacerInstances[0].wpm).toBe(350);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
   });
 });

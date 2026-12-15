@@ -6,7 +6,8 @@ import {
   buildChatCompletionsUrl,
   fetchChatCompletion,
   parseChatCompletionRequest,
-  parseProxyCompletionRequest
+  parseProxyCompletionRequest,
+  type CompletionTransport
 } from '../src/chunker/engines/openai-transport';
 import { SpacyChunker } from '../src/chunker/engines/spacy-chunker';
 import { ChunkerRegistry } from '../src/chunker/registry';
@@ -270,6 +271,57 @@ describe('OpenAICompatibleChunker', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(second).toHaveLength(4);
+  });
+
+  it('does not reuse or cache in-flight requests from before updateConfig', async () => {
+    let resolveOld!: (value: string) => void;
+    let resolveNew!: (value: string) => void;
+    const oldResponse = new Promise<string>((resolve) => {
+      resolveOld = resolve;
+    });
+    const newResponse = new Promise<string>((resolve) => {
+      resolveNew = resolve;
+    });
+    const models: string[] = [];
+    const transport: CompletionTransport = (request) => {
+      models.push(request.model);
+      return request.model === 'old-model' ? oldResponse : newResponse;
+    };
+    const oldPayload = JSON.stringify({
+      chunks: [
+        'The ambitious young scientist',
+        'has been carefully examining the samples,',
+        'and although it was late,',
+        'he continued working.'
+      ]
+    });
+    const newPayload = JSON.stringify({
+      chunks: [
+        'The ambitious young scientist has been',
+        'carefully examining the samples,',
+        'and although it was late,',
+        'he continued working.'
+      ]
+    });
+
+    const chunker = new OpenAICompatibleChunker({ ...config, model: 'old-model' }, transport);
+    const oldCall = chunker.chunk(SAMPLE, { granularity: 'standard' });
+    chunker.updateConfig({ ...config, model: 'new-model' });
+    const newCall = chunker.chunk(SAMPLE, { granularity: 'standard' });
+
+    expect(models).toEqual(['old-model', 'new-model']);
+
+    resolveNew(newPayload);
+    const newChunks = await newCall;
+    expect(newChunks[0]?.text).toBe('The ambitious young scientist has been');
+
+    resolveOld(oldPayload);
+    const oldChunks = await oldCall;
+    expect(oldChunks[0]?.text).toBe('The ambitious young scientist');
+
+    const cached = await chunker.chunk(SAMPLE, { granularity: 'standard' });
+    expect(models).toHaveLength(2);
+    expect(cached[0]?.text).toBe('The ambitious young scientist has been');
   });
 
   it('accepts markdown-fenced JSON responses', async () => {
