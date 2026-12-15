@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chunk Reader - English Reading Assistant",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Train phrase-by-phrase English chunk reading with instant highlight and auto-pacing.",
   "minimum_chrome_version": "105",
   "permissions": [

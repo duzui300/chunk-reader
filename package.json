@@ -1,6 +1,6 @@
 {
   "name": "chunk-reader",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Chrome/Edge extension for chunk-by-chunk English reading training",
   "type": "module",
@@ -24,5 +24,6 @@
     "typescript": "^5.8.2",
     "vite": "^6.2.0",
     "vitest": "^3.0.7"
-  }
+  },
+  "license": "MIT"
 }

@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-15
+
+### Added
+
+- MIT license. See [LICENSE](LICENSE).
+
+### Fixed
+
+- Pacer no longer schedules an extra tick when speed or natural-pacing settings change while a navigation is in flight, and pressing Space again cancels a pending pacer start.
+- Content navigation ignores in-flight hover, rechunk, and pacer responses after keyboard lock, pause, Escape, or reading-mode disable, and paragraph jumps honor the requested direction.
+- The service worker rejects full completion requests from content scripts so the API key and endpoint stay extension-only; chunker config changes no longer reuse or cache in-flight results from old settings.
+- Popup saves preserve newer queued edits, and a debounced WPM change is no longer reverted by a concurrent settings save.
+
 ## [0.2.0] - 2026-12-11
 
 ### Added

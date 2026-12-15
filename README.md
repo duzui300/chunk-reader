@@ -223,4 +223,6 @@ Reload the extension on `chrome://extensions` after each build, then reload the 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): key design decisions and trade-offs.
 - [CHANGELOG.md](CHANGELOG.md): version history and unreleased changes.
 
-No license has been selected for this repository yet.
+## License
+
+MIT. See [LICENSE](LICENSE).
