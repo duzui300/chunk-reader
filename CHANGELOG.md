@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
+### Changed
+
+- Upgraded the built-in Browser ONNX model to `v4/minilm_v4_pruned45k` (`39.37 MB` pruned INT8 bundle trained on Phase 4 mixed-script, bilingual, and modern-prose data) and moved Cache API persistence to `chunk-reader-onnx-v4`, automatically deleting legacy `chunk-reader-onnx-v3` caches on startup and cache clear.
+- Thinned the neural DP decoder (`src/offscreen/decoder.ts`) in lockstep with Python `chunker.inference`: retired the transitional `-0.50` em/en-dash boundary bonus and `-0.65` inline list-marker lead bonus now absorbed by v4 weights, while retaining all structural legality and anti-orphan invariants (`DASH_SEPARATORS`, inline `(1)`/`(2)` anti-orphan protection, script-aware intra-word guards, unified reading-unit DP, explicit `\n` breaks, quote/closing-punct handling, and `KNOWN_ABBREVS`).
+- Regenerated and expanded `tests/fixtures/onnx-parity-fixture.json` against `minilm_v4_pruned45k` from 12 to 20 cases, adding `zh+en`, `ja+en`, `ko+en`, `es+en`, `fr+en`, bilingual `en+zh` (`Wang et al. (2025)`), unspaced em-dash (`agentic—and ... persona-like—`), and pipe/dash modern prose (`|DEPLOYMENT| ... fine-tuning—for instance,`).
+
 ## [0.4.2] - 2026-12-30
 
 ### Fixed

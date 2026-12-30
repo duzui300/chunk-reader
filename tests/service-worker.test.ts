@@ -366,20 +366,30 @@ describe('service worker Browser ONNX offscreen lifecycle', () => {
     expect(offscreenCloseCount).toBe(2);
   });
 
-  it('closes offscreen and deletes chunk-reader-onnx-v3 on clear-cache', async () => {
-    await invokeBrowserOnnx('chunk-reader:browser-onnx-start');
-    const cache = await caches.open('chunk-reader-onnx-v3');
-    await cache.put(
+  it('prunes legacy chunk-reader-onnx-v3 on start and deletes chunk-reader-onnx-v4 on clear-cache', async () => {
+    const legacyCache = await caches.open('chunk-reader-onnx-v3');
+    await legacyCache.put(
       'https://huggingface.co/duzui9039/multilingual-idea-unit-chunker/resolve/main/v3/minilm_v3_pruned45k/model_int8.onnx',
-      new Response(new Uint8Array([1, 2, 3]))
+      new Response(new Uint8Array([9, 9, 9]))
     );
     expect(cacheStore.has('chunk-reader-onnx-v3')).toBe(true);
+
+    await invokeBrowserOnnx('chunk-reader:browser-onnx-start');
+    expect(cacheStore.has('chunk-reader-onnx-v3')).toBe(false);
+
+    const cache = await caches.open('chunk-reader-onnx-v4');
+    await cache.put(
+      'https://huggingface.co/duzui9039/multilingual-idea-unit-chunker/resolve/main/v4/minilm_v4_pruned45k/model_int8.onnx',
+      new Response(new Uint8Array([1, 2, 3]))
+    );
+    expect(cacheStore.has('chunk-reader-onnx-v4')).toBe(true);
 
     const cleared = await invokeBrowserOnnx('chunk-reader:browser-onnx-clear-cache');
     expect(cleared.ok).toBe(true);
     expect(cleared.state.phase).toBe('stopped');
     expect(cleared.state.cached).toBe(false);
     expect(offscreenOpen).toBe(false);
+    expect(cacheStore.has('chunk-reader-onnx-v4')).toBe(false);
     expect(cacheStore.has('chunk-reader-onnx-v3')).toBe(false);
   });
 });

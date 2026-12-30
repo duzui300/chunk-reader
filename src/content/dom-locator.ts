@@ -31,6 +31,20 @@ const SKIP_SELECTOR = [
   'code',
   'kbd',
   'samp',
+  'div.highlight',
+  'figure.highlight',
+  '.codehilite',
+  '.prism-code',
+  '.hljs',
+  '.shiki',
+  '.CodeMirror',
+  '.cm-editor',
+  '.monaco-editor',
+  'div.sourceCode',
+  '.code-block',
+  '.codeblock',
+  'd-code',
+  '.ltx_listing',
   'textarea',
   'input',
   'select',
@@ -51,9 +65,26 @@ const SKIP_SELECTOR = [
   '[role="menu"]',
   '[role="toolbar"]',
   'chunk-reader-widget',
+  'math',
   '.katex',
+  '.katex-display',
   '.MathJax',
+  '.MathJax_Display',
+  '.MathJax_SVG',
+  '.MathJax_SVG_Display',
+  '.MathJax_Preview',
   'mjx-container',
+  '.mjx-chtml',
+  '.math-display',
+  '.math.display',
+  'div.math',
+  'figure.math',
+  '.mwe-math-element',
+  'math-renderer',
+  'd-math',
+  '.ltx_equation',
+  '.ltx_equationgroup',
+  '.ltx_eqn_table',
   '[hidden]',
   '[contenteditable=""]',
   '[contenteditable="true"]',
@@ -232,9 +263,50 @@ interface ElementCollectorState {
   lastAcceptedHadNonSpace: boolean;
 }
 
+function isDataTable(element: Element): boolean {
+  if (element.tagName.toUpperCase() !== 'TABLE') return false;
+
+  const role = element.getAttribute('role')?.toLowerCase();
+  if (role === 'presentation' || role === 'none') return false;
+  if (role === 'table' || role === 'grid' || role === 'treegrid') return true;
+
+  for (const marker of element.querySelectorAll('thead, th, caption')) {
+    if (marker.closest('table') === element) return true;
+  }
+
+  let multiCellRows = 0;
+  let totalCells = 0;
+  let longProseCells = 0;
+  for (const row of element.querySelectorAll('tr')) {
+    if (row.closest('table') !== element) continue;
+    let rowCells = 0;
+    for (const cell of row.querySelectorAll('td, th')) {
+      if (cell.closest('table') !== element) continue;
+      rowCells += 1;
+      totalCells += 1;
+      if ((cell.textContent ?? '').trim().length >= 240) {
+        longProseCells += 1;
+      }
+    }
+    if (rowCells >= 2) multiCellRows += 1;
+  }
+
+  return multiCellRows >= 2 && totalCells >= 4 && longProseCells === 0;
+}
+
 function isSkippedElement(element: Element): boolean {
   if (element.matches(SKIP_SELECTOR)) return true;
   if (element instanceof HTMLElement && element.isContentEditable) return true;
+  if (isDataTable(element)) return true;
+  return false;
+}
+
+function hasSkippedAncestor(element: Element | null): boolean {
+  let current = element;
+  while (current) {
+    if (isSkippedElement(current)) return true;
+    current = current.parentElement;
+  }
   return false;
 }
 
@@ -443,7 +515,7 @@ export class DomLocator {
 
     const parent = (node as Text).parentElement;
     if (!parent) return NodeFilter.FILTER_REJECT;
-    if (parent.closest(SKIP_SELECTOR) || parent.isContentEditable) {
+    if (hasSkippedAncestor(parent)) {
       return NodeFilter.FILTER_REJECT;
     }
 
@@ -456,7 +528,7 @@ export class DomLocator {
 
     const element = parent.closest(BLOCK_SELECTOR);
     if (!(element instanceof HTMLElement)) return null;
-    if (element.closest(SKIP_SELECTOR) || element.isContentEditable) return null;
+    if (hasSkippedAncestor(element)) return null;
 
     return element;
   }

@@ -47,8 +47,6 @@ interface DpCandidate {
   isSentenceEnd: boolean;
   isDanglingFunc: boolean;
   isMidKatakana: boolean;
-  isListItemStart: boolean;
-  isDashBoundary: boolean;
 }
 
 export const SUPPORTED_LANGS: readonly SupportedLang[] = [
@@ -76,7 +74,6 @@ const CLAUSE_END_PUNCT = new Set([...',.;:!?，。；：！？、']);
 const DASH_SEPARATORS = new Set(['\u2014', '\u2013']);
 const CJK_PUNCT = new Set([...'、。，；：！？「」『』（）《》【】〈〉〔〕…・ー']);
 const INLINE_LIST_MARKER_RE = /^\(\d{1,2}\)$/;
-const LEADING_LIST_MARKER_RE = /^\(\d{1,2}\)(?:\s|$)/;
 const LEADING_ABBREV_STRIP = /^([([{"'«“‘]+)/;
 
 const KNOWN_ABBREVS = new Set([
@@ -1176,42 +1173,6 @@ function isAsciiDigit(ch: string): boolean {
   return code >= 0x30 && code <= 0x39;
 }
 
-function isDashBoundary(text: string, idx: number): boolean {
-  const n = text.length;
-  let nextPos = idx;
-  while (nextPos < n && isSpace(text[nextPos])) nextPos += 1;
-
-  if (idx > 0 && DASH_SEPARATORS.has(text[idx - 1])) {
-    let prevNonSpace = idx - 2;
-    while (prevNonSpace >= 0 && isSpace(text[prevNonSpace])) prevNonSpace -= 1;
-    if (
-      prevNonSpace >= 0 &&
-      isAsciiDigit(text[prevNonSpace]) &&
-      nextPos < n &&
-      isAsciiDigit(text[nextPos])
-    ) {
-      return false;
-    }
-    return true;
-  }
-
-  if (nextPos < n && DASH_SEPARATORS.has(text[nextPos])) {
-    let afterDash = nextPos + 1;
-    while (afterDash < n && isSpace(text[afterDash])) afterDash += 1;
-    if (
-      idx > 0 &&
-      isAsciiDigit(text[idx - 1]) &&
-      afterDash < n &&
-      isAsciiDigit(text[afterDash])
-    ) {
-      return false;
-    }
-    return true;
-  }
-
-  return false;
-}
-
 function isDpSentenceEnd(text: string, idx: number): boolean {
   if (!isSentenceTerminal(text, idx)) return false;
   return isValidLocalBoundary(text, idx);
@@ -1221,43 +1182,42 @@ function inspectDpCandidate(
   text: string,
   idx: number,
   lang: SupportedLang
-): [boolean, boolean, boolean] {
+): [boolean, boolean] {
   const textLen = text.length;
-  if (idx <= 0 || idx >= textLen) return [false, false, false];
+  if (idx <= 0 || idx >= textLen) return [false, false];
 
   let nextPos = idx;
   while (nextPos < textLen && isSpace(text[nextPos])) nextPos += 1;
-  if (nextPos >= textLen) return [false, false, false];
+  if (nextPos >= textLen) return [false, false];
 
   const prevWord = precedingWord(text, idx);
-  if (INLINE_LIST_MARKER_RE.test(prevWord)) return [false, false, false];
-  const isListItemStart = LEADING_LIST_MARKER_RE.test(text.slice(nextPos));
+  if (INLINE_LIST_MARKER_RE.test(prevWord)) return [false, false];
 
   let isDanglingFunc = false;
   if (prevWord && !CLAUSE_END_PUNCT.has(text[idx - 1])) {
     const rule = latinRuleFor(lang);
     const lastWord = stripEdgePunct(prevWord).toLowerCase();
-    if (rule.danglingArticles.has(lastWord)) return [false, false, false];
+    if (rule.danglingArticles.has(lastWord)) return [false, false];
     if (rule.orphanStopwords.has(lastWord)) isDanglingFunc = true;
   }
 
   const firstCh = text[nextPos];
-  if (firstCh === 'を') return [false, false, false];
+  if (firstCh === 'を') return [false, false];
   if (JA_BOUND_PARTICLES.has(firstCh)) {
     const prevChar = text[idx - 1];
     if (!JA_CLAUSE_LEAD_BREAKS.has(prevChar) && !JA_BOUND_PARTICLES.has(prevChar)) {
-      return [false, false, false];
+      return [false, false];
     }
   }
 
   if (lang !== 'ja' && ZH_BOUND_PARTICLES.has(firstCh) && !hasNearbyKana(text, nextPos)) {
     const tail = text.slice(nextPos, Math.min(textLen, nextPos + 4));
     if (!startsWithAnyPrefix(tail, ZH_CONTENT_WORD_PREFIXES)) {
-      return [false, false, false];
+      return [false, false];
     }
   }
 
-  return [true, isDanglingFunc, isListItemStart];
+  return [true, isDanglingFunc];
 }
 
 function isLegalDpChunk(
@@ -1441,11 +1401,6 @@ function solveSegmentDp(
     if (pBreak < profile.lowProbThreshold) cost += profile.lowProbPenalty;
     if (cand.isDanglingFunc) cost += profile.danglingFuncPenalty;
     if (cand.isMidKatakana && pBreak < 0.35) cost += 1.5;
-    if (cand.isListItemStart && pBreak >= 0.25) cost -= 0.65;
-    // Transitional Phase 3/v0.4 heuristic (slated for Phase 4 model absorption & retirement).
-    if (cand.isDashBoundary && pBreak >= 0.20) {
-      cost -= 0.50;
-    }
     splitCosts[idx + 1] = cost;
   }
 
@@ -1547,14 +1502,12 @@ export function decodeProbsToBreaksDp(
         p2,
         isSentenceEnd: true,
         isDanglingFunc: false,
-        isMidKatakana: false,
-        isListItemStart: false,
-        isDashBoundary: false
+        isMidKatakana: false
       });
       continue;
     }
 
-    const [isLegal, isDanglingFunc, isListItemStart] = inspectDpCandidate(text, idx, lang);
+    const [isLegal, isDanglingFunc] = inspectDpCandidate(text, idx, lang);
     if (!isLegal) continue;
 
     const prevCode = text.charCodeAt(idx - 1);
@@ -1571,9 +1524,7 @@ export function decodeProbsToBreaksDp(
       p2,
       isSentenceEnd: false,
       isDanglingFunc,
-      isMidKatakana,
-      isListItemStart,
-      isDashBoundary: isDashBoundary(text, idx)
+      isMidKatakana
     });
   }
 

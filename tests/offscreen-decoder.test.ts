@@ -254,7 +254,7 @@ describe('offscreen decoder unit tests (deterministic)', () => {
     expect(dpLong.some((b) => b.char_idx === em2 + 1)).toBe(true);
   });
 
-  it('protects inline numbered list markers from orphaning and rewards high-prob list starts in long DP', () => {
+  it('protects inline numbered list markers from orphaning without transitional DP bonus', () => {
     const text =
       'Concretely, this careful approach could involve ' +
       '(1) generating fictional stories describing helpful assistants ' +
@@ -286,7 +286,7 @@ describe('offscreen decoder unit tests (deterministic)', () => {
     expect(decodeTokenPredictionsToBreaks(text, offsets, labelsTrailing, 'en')).toEqual([]);
 
     const probs: Array<[number, number, number]> = offsets.map(() => [0.94, 0.04, 0.02]);
-    probs[idxInvolve] = [0.04, 0.9, 0.06];
+    probs[idxInvolve] = [0.04, 0.26, 0.7];
     probs[idxOne] = [0.01, 0.97, 0.02];
     probs[idxAssistants] = [0.12, 0.68, 0.2];
     probs[idxThen] = [0.94, 0.04, 0.02];
@@ -300,8 +300,8 @@ describe('offscreen decoder unit tests (deterministic)', () => {
       expect(breakPositions.has(offsets[idxThen][1])).toBe(false);
     }
 
-    const dpLong = decodeProbsToBreaksDp(text, offsets, probs, 'en', 'long');
-    expect(dpLong.some((b) => b.char_idx === offsets[idxInvolve][1])).toBe(true);
+    const dpStandard = decodeProbsToBreaksDp(text, offsets, probs, 'en', 'standard');
+    expect(dpStandard.some((b) => b.char_idx === offsets[idxInvolve][1])).toBe(true);
   });
 
   it('uses dominant-script language detection for bilingual and mixed-script text', () => {
@@ -511,7 +511,7 @@ describe('offscreen decoder unit tests (deterministic)', () => {
     ]);
   });
 
-  it('applies transitional DP em/en-dash boundary bonus while excluding numeric ranges', () => {
+  it('keeps em/en-dash DP boundaries legal without transitional bonus while protecting numeric ranges', () => {
     const dashAwareOffsets = (s: string): Array<[number, number]> => {
       const spans: Array<[number, number]> = [];
       let i = 0;
@@ -535,7 +535,7 @@ describe('offscreen decoder unit tests (deterministic)', () => {
       return spans;
     };
 
-    // Post-dash boundary (agentic—|and, pBreak=0.326) beats downstream narrative agency | to be (0.942)
+    // High-confidence em-dash boundaries remain legal and break cleanly in the thinned DP
     const sNew =
       'We consider \u201cagentic routers\u201d and \u201cnarrative agency\u201d to be ' +
       'ambiguously agentic\u2014and narrative agency to be ambiguously ' +
@@ -547,19 +547,16 @@ describe('offscreen decoder unit tests (deterministic)', () => {
     const idxEm1 = offsetsNew.findIndex(([s, e]) => s === em1 && e === em1 + 1);
     const idxEm2 = offsetsNew.findIndex(([s, e]) => s === em2 && e === em2 + 1);
     const idxAgency1 = offsetsNew.findIndex(([s, e]) => sNew.slice(s, e) === 'agency\u201d');
-    const idxAgency2 = offsetsNew.findIndex(([s, e]) => sNew.slice(s, e) === 'agency' && s > em1);
     probsNew[idxAgency1] = [0.02, 0.96, 0.02];
-    probsNew[idxEm1] = [0.674, 0.05, 0.276];
-    probsNew[idxAgency2] = [0.058, 0.93, 0.012];
-    probsNew[idxEm2] = [0.244, 0.076, 0.68];
+    probsNew[idxEm1] = [0.1, 0.15, 0.75];
+    probsNew[idxEm2] = [0.12, 0.13, 0.75];
 
     const dpNew = decodeProbsToBreaksDp(sNew, offsetsNew, probsNew, 'en', 'standard');
     const posNew = new Set(dpNew.map((b) => b.char_idx));
     expect(posNew.has(em1 + 1)).toBe(true);
     expect(posNew.has(em2 + 1)).toBe(true);
-    expect(posNew.has(offsetsNew[idxAgency2][1])).toBe(false);
 
-    // Pre-dash boundary (emotions|—like, pBreak=0.582) receives bonus and beats competing non-dash break
+    // Without the retired -0.50 dash bonus, a stronger non-dash probability wins naturally
     const sPre =
       'They appear to express emotions\u2014like frustration when struggling with a ' +
       'task\u2014despite no explicit training.';
@@ -570,16 +567,16 @@ describe('offscreen decoder unit tests (deterministic)', () => {
     const idxEmotions = offsetsPre.findIndex(([s, e]) => sPre.slice(s, e) === 'emotions');
     const idxFrust = offsetsPre.findIndex(([s, e]) => sPre.slice(s, e) === 'frustration');
     const idxEmPre2 = offsetsPre.findIndex(([s, e]) => s === emPre2 && e === emPre2 + 1);
-    probsPre[idxEmotions] = [0.418, 0.5, 0.082];
-    probsPre[idxFrust] = [0.2, 0.75, 0.05];
+    probsPre[idxEmotions] = [0.65, 0.3, 0.05];
+    probsPre[idxFrust] = [0.1, 0.85, 0.05];
     probsPre[idxEmPre2] = [0.15, 0.7, 0.15];
 
     const dpPre = decodeProbsToBreaksDp(sPre, offsetsPre, probsPre, 'en', 'standard');
     const posPre = new Set(dpPre.map((b) => b.char_idx));
-    expect(posPre.has(emPre1)).toBe(true);
-    expect(posPre.has(offsetsPre[idxFrust][1])).toBe(false);
+    expect(posPre.has(offsetsPre[idxFrust][1])).toBe(true);
+    expect(posPre.has(emPre1)).toBe(false);
 
-    // Numeric en-dash ranges (2020–2025, 10–20) must NOT receive the dash bonus
+    // Numeric en-dash ranges (2020–2025, 10–20) stay intact when non-dash boundary is preferred
     const rangeCases: Array<[string, string, string]> = [
       [
         'The annual longitudinal study spanning 2020\u20132025 recorded steady growth across every region.',
@@ -636,7 +633,7 @@ describe.skipIf(!hasLocalModel)('live onnxruntime-web WASM parity against Python
 
     const tokenizer = new UnigramTokenizer(rawTok);
 
-    // 1. Verify exact tokenizer parity across all 12 fixture items.
+    // 1. Verify exact tokenizer parity across all fixture items.
     for (const item of fixture.items) {
       const enc = tokenizer.encode(item.text);
       expect(enc.ids.length, `token count for ${item.id}`).toBe(item.num_tokens);

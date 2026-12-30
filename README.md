@@ -84,10 +84,10 @@ In the popup, you can pause Chunk Reader on the current hostname (**Pause site**
 
 ### Built-in ONNX Model (Browser · Zero Setup · 9 Languages)
 
-Runs the `39.37 MB` pruned INT8 Multilingual-MiniLM model (`minilm_v3_pruned45k`) directly inside Chrome/Edge via an MV3 Offscreen Document (`src/offscreen/offscreen.html`) powered by `onnxruntime-web` (WebAssembly).
+Runs the `39.37 MB` pruned INT8 Multilingual-MiniLM model (`minilm_v4_pruned45k`) directly inside Chrome/Edge via an MV3 Offscreen Document (`src/offscreen/offscreen.html`) powered by `onnxruntime-web` (WebAssembly).
 
 - **1-click start & true memory release.** Click **Start ONNX** in the popup or click the floating pill engine badge to launch the Offscreen Document. Click **Stop ONNX** (or switch engines or turn off Chunk Reader) to call `chrome.offscreen.closeDocument()`, immediately terminating the WASM runtime and freeing 100% of model RAM.
-- **Download once, cache persistently.** On first start, downloads `model_int8.onnx`, `tokenizer.json`, and `inference_config.json` from [Hugging Face (`duzui9039/multilingual-idea-unit-chunker`)](https://huggingface.co/duzui9039/multilingual-idea-unit-chunker) with live progress updates and stores them in the browser Cache API (`chunk-reader-onnx-v3`). Subsequent starts load from cache in ~0.5 s. Use **Clear Model Cache** in the popup to remove cached weights at any time.
+- **Download once, cache persistently.** On first start, downloads `model_int8.onnx`, `tokenizer.json`, and `inference_config.json` from [Hugging Face (`duzui9039/multilingual-idea-unit-chunker`)](https://huggingface.co/duzui9039/multilingual-idea-unit-chunker) with live progress updates and stores them in the browser Cache API (`chunk-reader-onnx-v4`, automatically pruning stale `chunk-reader-onnx-v3` caches). Subsequent starts load from cache in ~0.5 s. Use **Clear Model Cache** in the popup to remove cached weights at any time.
 - **Pure-TypeScript tokenizer & mixed-script neural DP.** Uses a pure-TS SentencePiece Unigram Viterbi tokenizer (with exact `Precompiled` normalizer and UTF-16 offset alignment), overlapping sliding windows (`512` window / `256` stride / `64` margin), and 3-tier `Auto (S/M/L Neural DP)` plus `Fine (1+2)` and `Coarse (2 only)` modes across `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`. Built-in local script-aware intra-word guards, unified reading-unit DP weighting, unspaced em/en dash handling, and academic citation/list-marker rules keep both monolingual articles and bilingual translated paragraphs (such as side-by-side or inline translation overlays) cleanly segmented.
 
 ### Local ONNX Server (HTTP · Fastest CPU)
@@ -101,7 +101,7 @@ Powered by the companion [multilingual-idea-unit-chunker](https://github.com/duz
 
 Quick 2-step setup:
 
-1. Clone [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker), download the `39.37 MB` INT8 bundle (`v3/minilm_v3_pruned45k/`) from [Hugging Face (`duzui9039/multilingual-idea-unit-chunker`)](https://huggingface.co/duzui9039/multilingual-idea-unit-chunker), and start the local server with `python scripts/run_server.py --model-dir hf_bundle/v3/minilm_v3_pruned45k` (or `scripts/start_server.ps1` on Windows).
+1. Clone [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker), download the `39.37 MB` INT8 bundle (`v4/minilm_v4_pruned45k/`) from [Hugging Face (`duzui9039/multilingual-idea-unit-chunker`)](https://huggingface.co/duzui9039/multilingual-idea-unit-chunker), and start the local server with `python scripts/run_server.py --model-dir hf_bundle/v4/minilm_v4_pruned45k` (or `scripts/start_server.ps1` on Windows).
 2. Open the Chunk Reader popup, select **Local ONNX Server (HTTP)** (defaults to `http://127.0.0.1:8765`, **Auto (S/M/L Neural DP)**, and **Auto Detect** language), and click **Test Server**. Once selected, the top **Start ONNX** / **Stop ONNX** bar and floating pill badge remember and toggle this engine in one click.
 
 ### Local rules (default offline engine)
@@ -212,7 +212,7 @@ Reload the extension on `chrome://extensions` after each build, then reload the 
     ├── popup.test.ts                 # popup settings and ONNX controls tests
     ├── service-worker.test.ts        # background proxy, offscreen lifecycle, and badge tests
     └── fixtures/
-        ├── onnx-parity-fixture.json  # Python-verified 9-language + emoji + long-text fixture
+        ├── onnx-parity-fixture.json  # Python-verified 9-language + mixed-script + modern-prose fixture
         └── reading-sample.html       # manual verification article
 ```
 

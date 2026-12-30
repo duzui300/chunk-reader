@@ -31,9 +31,10 @@ const COMMAND_TOGGLE = 'toggle-chunk-reading';
 const BADGE_COLOR = '#7c6cf0';
 
 const OFFSCREEN_DOCUMENT_PATH = 'src/offscreen/offscreen.html';
-const BROWSER_ONNX_CACHE_NAME = 'chunk-reader-onnx-v3';
+const BROWSER_ONNX_CACHE_NAME = 'chunk-reader-onnx-v4';
+const LEGACY_ONNX_CACHE_NAMES: readonly string[] = ['chunk-reader-onnx-v3'];
 const BROWSER_ONNX_MODEL_URL =
-  'https://huggingface.co/duzui9039/multilingual-idea-unit-chunker/resolve/main/v3/minilm_v3_pruned45k/model_int8.onnx';
+  'https://huggingface.co/duzui9039/multilingual-idea-unit-chunker/resolve/main/v4/minilm_v4_pruned45k/model_int8.onnx';
 
 export interface BrowserOnnxStateResponse {
   ok: boolean;
@@ -231,6 +232,13 @@ function setBrowserOnnxState(state: BrowserOnnxRuntimeState): void {
   relayStateToTabs(browserOnnxState);
 }
 
+async function deleteLegacyModelCaches(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  await Promise.all(
+    LEGACY_ONNX_CACHE_NAMES.map((name) => caches.delete(name).catch(() => false))
+  );
+}
+
 async function isModelCached(): Promise<boolean> {
   if (typeof caches === 'undefined') return browserOnnxState.cached === true;
   try {
@@ -329,6 +337,7 @@ async function startBrowserOnnx(): Promise<BrowserOnnxStateResponse> {
   const epoch = lifecycleEpoch;
   const run = (async (): Promise<BrowserOnnxStateResponse> => {
     try {
+      await deleteLegacyModelCaches();
       const cached = await isModelCached();
       if (epoch !== lifecycleEpoch) {
         return { ok: true, state: { ...browserOnnxState } };
@@ -441,7 +450,10 @@ async function handleBrowserOnnxClearCache(): Promise<BrowserOnnxStateResponse> 
   try {
     await stopOffscreen();
     if (typeof caches !== 'undefined') {
-      await caches.delete(BROWSER_ONNX_CACHE_NAME);
+      await Promise.all([
+        caches.delete(BROWSER_ONNX_CACHE_NAME),
+        deleteLegacyModelCaches()
+      ]);
     }
     const clearedState: BrowserOnnxRuntimeState = {
       phase: 'stopped',

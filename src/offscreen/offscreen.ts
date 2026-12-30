@@ -22,14 +22,15 @@ import {
 } from './decoder';
 import { UnigramTokenizer, type RawTokenizerJson } from './tokenizer';
 
-export const BROWSER_ONNX_CACHE_NAME = 'chunk-reader-onnx-v3';
+export const BROWSER_ONNX_CACHE_NAME = 'chunk-reader-onnx-v4';
+export const LEGACY_ONNX_CACHE_NAMES: readonly string[] = ['chunk-reader-onnx-v3'];
 export const DEFAULT_MODEL_BASE_URL =
-  'https://huggingface.co/duzui9039/multilingual-idea-unit-chunker/resolve/main/v3/minilm_v3_pruned45k';
+  'https://huggingface.co/duzui9039/multilingual-idea-unit-chunker/resolve/main/v4/minilm_v4_pruned45k';
 
 const MODEL_FILE = 'model_int8.onnx';
 const TOKENIZER_FILE = 'tokenizer.json';
 const CONFIG_FILE = 'inference_config.json';
-const ESTIMATED_MODEL_BYTES = 41282684;
+const ESTIMATED_MODEL_BYTES = 39449300;
 const PROGRESS_THROTTLE_MS = 120;
 
 interface InferenceConfig {
@@ -88,9 +89,17 @@ function broadcastState(state: BrowserOnnxRuntimeState): void {
   }
 }
 
+async function deleteLegacyModelCaches(): Promise<void> {
+  if (typeof caches === 'undefined') return;
+  await Promise.all(
+    LEGACY_ONNX_CACHE_NAMES.map((name) => caches.delete(name).catch(() => false))
+  );
+}
+
 async function openModelCache(): Promise<Cache | null> {
   if (typeof caches === 'undefined') return null;
   try {
+    void deleteLegacyModelCaches();
     return await caches.open(BROWSER_ONNX_CACHE_NAME);
   } catch {
     return null;
@@ -248,7 +257,7 @@ async function initializeRuntime(): Promise<LoadedRuntime> {
   const modelName =
     typeof config.model_name === 'string' && config.model_name.trim().length > 0
       ? config.model_name.trim()
-      : 'minilm_v3_pruned45k';
+      : 'minilm_v4_pruned45k';
 
   const loaded: LoadedRuntime = {
     session,
@@ -440,7 +449,10 @@ async function handleClearCache(): Promise<{ ok: true } | { ok: false; error: st
       await session.release();
     }
     if (typeof caches !== 'undefined') {
-      await caches.delete(BROWSER_ONNX_CACHE_NAME);
+      await Promise.all([
+        caches.delete(BROWSER_ONNX_CACHE_NAME),
+        deleteLegacyModelCaches()
+      ]);
     }
     broadcastState({ phase: 'stopped', cached: false, detail: 'Model cache cleared' });
     return { ok: true };
