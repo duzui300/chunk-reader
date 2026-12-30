@@ -7,6 +7,7 @@ export interface FloatWidgetCallbacks {
   onWpmChange: (wpm: number) => void;
   onGranularityChange: (granularity: Granularity) => void;
   onToggleSpotlight?: () => void;
+  onToggleOnnx?: () => void;
   onDisable?: () => void;
 }
 
@@ -19,6 +20,7 @@ export interface FloatWidgetState {
   progress: number | null;
   engineLabel: string;
   engineTone: WidgetTone;
+  onnxActive: boolean;
 }
 
 interface SavedWidgetLayout {
@@ -167,7 +169,52 @@ const SHADOW_STYLES = `
   }
   .gran-btn:hover { color: #fff; background: rgba(255, 255, 255, 0.1); }
   .gran-btn.active { color: #191b22; background: #ffd166; }
-  .engine { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 72px; padding-left: 2px; }
+  .engine {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 84px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(255, 255, 255, 0.05);
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .engine:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.13);
+    border-color: rgba(255, 255, 255, 0.24);
+  }
+  .engine:hover:not(:disabled) .engine-label {
+    color: #fff;
+  }
+  .engine.is-onnx {
+    border-color: rgba(52, 211, 153, 0.42);
+    background: rgba(52, 211, 153, 0.14);
+  }
+  .engine.is-onnx:hover:not(:disabled) {
+    border-color: rgba(52, 211, 153, 0.58);
+    background: rgba(52, 211, 153, 0.22);
+  }
+  .engine.is-onnx .engine-label {
+    color: #d1fae5;
+  }
+  .engine.is-onnx.is-warn {
+    border-color: rgba(251, 191, 36, 0.46);
+    background: rgba(251, 191, 36, 0.14);
+  }
+  .engine.is-onnx.is-warn:hover:not(:disabled) {
+    border-color: rgba(251, 191, 36, 0.62);
+    background: rgba(251, 191, 36, 0.22);
+  }
+  .engine.is-onnx.is-warn .engine-label {
+    color: #fef3c7;
+  }
+  .engine:disabled {
+    cursor: default;
+    opacity: 0.72;
+  }
   .dot {
     width: 7px;
     height: 7px;
@@ -209,7 +256,7 @@ const SHADOW_STYLES = `
   .mini-badge.is-playing { border-color: rgba(255, 209, 102, 0.55); }
   .badge-mark { font-size: 11px; font-weight: 800; letter-spacing: 0.5px; color: #ffd166; }
   @media (prefers-reduced-motion: reduce) {
-    .icon, .gran-btn, .progress-track, .progress-fill { transition: none; }
+    .icon, .gran-btn, .engine, .progress-track, .progress-fill { transition: none; }
   }
 `;
 
@@ -362,7 +409,7 @@ export class FloatWidget {
   private pauseSvg: SVGSVGElement | null = null;
   private spotlightButton: HTMLElement | null = null;
   private wpmValue: HTMLElement | null = null;
-  private engineElement: HTMLElement | null = null;
+  private engineElement: HTMLButtonElement | null = null;
   private engineLabelElement: HTMLElement | null = null;
   private progressTrack: HTMLElement | null = null;
   private progressFill: HTMLElement | null = null;
@@ -447,10 +494,25 @@ export class FloatWidget {
     this.setState({ collapsed });
   }
 
-  setEngineStatus(label: string, tone: WidgetTone, detail?: string): void {
-    this.setState({ engineLabel: label, engineTone: tone });
+  setEngineStatus(
+    label: string,
+    tone: WidgetTone,
+    detail?: string,
+    options?: { onnxActive?: boolean; disabled?: boolean }
+  ): void {
+    const patch: Partial<FloatWidgetState> = { engineLabel: label, engineTone: tone };
+    if (options?.onnxActive !== undefined) patch.onnxActive = options.onnxActive;
+    this.setState(patch);
     if (this.engineElement) {
-      this.engineElement.setAttribute('title', detail ?? label);
+      const tooltip = detail ?? label;
+      this.engineElement.setAttribute('title', tooltip);
+      this.engineElement.setAttribute(
+        'aria-label',
+        detail ?? (this.state.onnxActive ? 'Pause Local ONNX model' : 'Enable Local ONNX model')
+      );
+      if (options?.disabled !== undefined) {
+        this.engineElement.disabled = options.disabled;
+      }
     }
   }
 
@@ -513,8 +575,11 @@ export class FloatWidget {
     );
     spotlightButton.appendChild(createSpotlightSvg());
 
-    const engine = createElement('span', 'engine');
-    engine.title = 'Chunking engine';
+    const engine = createButton(
+      'engine',
+      'Toggle Local ONNX model',
+      'Click to enable Local ONNX model'
+    );
     const dot = createElement('span', 'dot');
     const engineLabel = createElement('span', 'engine-label', 'Local');
     engine.append(dot, engineLabel);
@@ -556,7 +621,7 @@ export class FloatWidget {
     this.playButton = this.root.querySelector<HTMLElement>('.play');
     this.spotlightButton = this.root.querySelector<HTMLElement>('.spotlight-btn');
     this.wpmValue = this.root.querySelector<HTMLElement>('.wpm-value');
-    this.engineElement = this.root.querySelector<HTMLElement>('.engine');
+    this.engineElement = this.root.querySelector<HTMLButtonElement>('.engine');
     this.engineLabelElement = this.root.querySelector<HTMLElement>('.engine-label');
     this.progressTrack = this.root.querySelector<HTMLElement>('.progress-track');
     this.progressFill = this.root.querySelector<HTMLElement>('.progress-fill');
@@ -575,6 +640,12 @@ export class FloatWidget {
     this.spotlightButton?.addEventListener('click', (event) => {
       this.callbacks.onToggleSpotlight?.();
       if (this.spotlightButton) blurOnPointer(event, this.spotlightButton);
+    });
+
+    this.engineElement?.addEventListener('click', (event) => {
+      if (this.engineElement?.disabled) return;
+      this.callbacks.onToggleOnnx?.();
+      if (this.engineElement) blurOnPointer(event, this.engineElement);
     });
 
     this.root.querySelectorAll<HTMLButtonElement>('[data-wpm]').forEach((button) => {
@@ -632,8 +703,17 @@ export class FloatWidget {
   }
 
   private render(): void {
-    const { playing, wpm, granularity, spotlight, collapsed, progress, engineLabel, engineTone } =
-      this.state;
+    const {
+      playing,
+      wpm,
+      granularity,
+      spotlight,
+      collapsed,
+      progress,
+      engineLabel,
+      engineTone,
+      onnxActive
+    } = this.state;
 
     if (this.playSvg && this.pauseSvg) {
       this.playSvg.style.display = playing ? 'none' : 'block';
@@ -674,6 +754,11 @@ export class FloatWidget {
       }
     }
 
+    if (this.engineElement) {
+      this.engineElement.classList.toggle('is-onnx', onnxActive);
+      this.engineElement.classList.toggle('is-warn', engineTone === 'warn');
+      this.engineElement.setAttribute('aria-pressed', String(onnxActive));
+    }
     if (this.engineLabelElement) this.engineLabelElement.textContent = engineLabel;
     this.root.querySelectorAll<HTMLElement>('.dot').forEach((dot) => {
       dot.classList.remove('tone-ok', 'tone-warn', 'tone-error');

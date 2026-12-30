@@ -189,6 +189,24 @@ button {
   color: var(--accent-text);
 }
 
+.onnx-bar .onnx-dot {
+  background: var(--muted);
+}
+
+.onnx-bar.is-active {
+  border-color: rgba(22, 163, 74, 0.35);
+}
+
+.onnx-bar.is-active .onnx-dot {
+  background: #16a34a;
+}
+
+.onnx-bar:not(.is-active) .onnx-toggle-btn {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
 .card {
   padding: 13px;
   border: 1px solid var(--border);

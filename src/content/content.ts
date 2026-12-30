@@ -246,6 +246,7 @@ class ChunkReaderContent {
   private readonly throttledLog = createThrottledLogger(FALLBACK_NOTICE_MS);
 
   private settings!: ExtensionSettings;
+  private previousNonOnnxEngine: 'local-rule' | 'openai-compatible' = 'local-rule';
   private registry: ChunkerRegistry | null = null;
   private renderer: ChunkHighlightRenderer | null = null;
   private widget: FloatWidget | null = null;
@@ -458,10 +459,17 @@ class ChunkReaderContent {
 
   async init(): Promise<void> {
     this.settings = await getSettings();
+    this.rememberNonOnnxEngine(this.settings.engine);
     this.installGlobalListeners();
 
     if (this.shouldBeActive(this.settings)) this.activate();
     else this.reportState();
+  }
+
+  private rememberNonOnnxEngine(engine: ExtensionSettings['engine']): void {
+    if (engine === 'local-rule' || engine === 'openai-compatible') {
+      this.previousNonOnnxEngine = engine;
+    }
   }
 
   private shouldBeActive(settings: ExtensionSettings): boolean {
@@ -528,13 +536,15 @@ class ChunkReaderContent {
         collapsed: false,
         progress: null,
         engineLabel: presentation.label,
-        engineTone: presentation.tone
+        engineTone: presentation.tone,
+        onnxActive: this.settings.engine === 'local-onnx'
       },
       {
         onTogglePacer: () => this.togglePacer(),
         onWpmChange: (wpm) => this.changeWpm(wpm),
         onGranularityChange: (granularity) => this.changeGranularity(granularity),
         onToggleSpotlight: () => this.toggleSpotlight(),
+        onToggleOnnx: () => this.toggleOnnxEngine(),
         onDisable: () => {
           if (this.enabled) this.toggleEnabled();
         }
@@ -574,11 +584,11 @@ class ChunkReaderContent {
       this.widget?.setEngineStatus(
         'Unsupported',
         'error',
-        'This browser does not support the CSS Custom Highlight API (Chrome/Edge 105+ required).'
+        'This browser does not support the CSS Custom Highlight API (Chrome/Edge 105+ required).',
+        { onnxActive: false, disabled: true }
       );
     } else {
-      const presentation = this.enginePresentation();
-      this.widget?.setEngineStatus(presentation.label, presentation.tone);
+      this.applyEnginePresentation();
     }
 
     this.reportState();
@@ -635,6 +645,7 @@ class ChunkReaderContent {
   private applySettings(next: ExtensionSettings): void {
     const previous = this.settings;
     this.settings = next;
+    this.rememberNonOnnxEngine(next.engine);
 
     const nextActive = this.shouldBeActive(next);
 
@@ -663,8 +674,7 @@ class ChunkReaderContent {
         createBackgroundOnnxTransport()
       );
       this.chunkCache.clear();
-      const presentation = this.enginePresentation();
-      this.widget?.setEngineStatus(presentation.label, presentation.tone);
+      this.applyEnginePresentation();
     }
 
     if (granularityChanged) {
@@ -715,6 +725,59 @@ class ChunkReaderContent {
     if (this.settings.engine === 'openai-compatible') return { label: 'AI', tone: 'ok' };
     if (this.settings.engine === 'spacy') return { label: 'spaCy', tone: 'warn' };
     return { label: 'Local', tone: 'ok' };
+  }
+
+  private applyEnginePresentation(label?: string, tone?: WidgetTone, detail?: string): void {
+    const presentation = this.enginePresentation();
+    const resolvedLabel = label ?? presentation.label;
+    const resolvedTone = tone ?? presentation.tone;
+    const onnxActive = this.settings.engine === 'local-onnx';
+
+    let tooltip: string;
+    if (onnxActive) {
+      if ((resolvedTone === 'warn' || resolvedTone === 'error') && detail) {
+        tooltip = `${detail} Click to pause ONNX (use offline rules).`;
+      } else {
+        tooltip = 'Local ONNX model active. Click to pause (switch to offline rules).';
+      }
+    } else {
+      const defaultDetail =
+        this.settings.engine === 'openai-compatible'
+          ? 'Custom AI engine active.'
+          : this.settings.engine === 'spacy'
+            ? 'spaCy syntax engine active.'
+            : 'Local offline rules active.';
+      const baseDetail = detail ? `${detail.replace(/\.?$/, '.')}` : defaultDetail;
+      tooltip = `${baseDetail} Click to enable Local ONNX model.`;
+    }
+
+    this.widget?.setEngineStatus(resolvedLabel, resolvedTone, tooltip, {
+      onnxActive,
+      disabled: false
+    });
+  }
+
+  private toggleOnnxEngine(): void {
+    if (this.renderer && !this.renderer.isSupported) return;
+
+    let nextEngine: ExtensionSettings['engine'];
+    if (this.settings.engine === 'local-onnx') {
+      nextEngine = this.previousNonOnnxEngine;
+    } else {
+      this.rememberNonOnnxEngine(this.settings.engine);
+      nextEngine = 'local-onnx';
+    }
+
+    this.settings = { ...this.settings, engine: nextEngine };
+    this.registry = createDefaultRegistry(
+      sanitizeSettingsForRegistry(this.settings),
+      createBackgroundTransport(),
+      createBackgroundOnnxTransport()
+    );
+    this.chunkCache.clear();
+    this.applyEnginePresentation();
+    void this.rechunkActive();
+    this.persistSettings({ engine: nextEngine }, 'toggle local ONNX model');
   }
 
   private changeWpm(wpm: number): void {
@@ -785,21 +848,22 @@ class ChunkReaderContent {
   }
 
   private getChunks(block: TextBlock): Promise<TextChunk[]> {
-    if (!this.registry) return Promise.resolve([]);
+    const registry = this.registry;
+    if (!registry) return Promise.resolve([]);
 
     const granularity = this.settings.granularity;
-    const engineId = this.registry.getActiveEngineId();
+    const engineId = registry.getActiveEngineId();
     const key = `${engineId}:${granularity}:${hashString(block.text)}`;
 
     const cached = this.chunkCache.get(key);
     if (cached) {
       return cached.then((result) => {
-        this.handleEngineResult(result);
+        if (this.registry === registry) this.handleEngineResult(result);
         return result.chunks;
       });
     }
 
-    const promise = this.registry
+    const promise = registry
       .chunk(block.text, { granularity })
       .then((result: ChunkResult) => {
         // Do not cache transient AI fallback results so recovery restores AI chunking.
@@ -810,13 +874,13 @@ class ChunkReaderContent {
       })
       .catch((error: unknown) => {
         this.chunkCache.delete(key);
-        this.handleChunkFailure(error);
+        if (this.registry === registry) this.handleChunkFailure(error);
         throw error;
       });
 
     this.chunkCache.set(key, promise);
     return promise.then((result) => {
-      this.handleEngineResult(result);
+      if (this.registry === registry) this.handleEngineResult(result);
       return result.chunks;
     });
   }
@@ -835,7 +899,7 @@ class ChunkReaderContent {
       this.throttledLog('engine-fallback', () => {
         console.warn(`[Chunk Reader] Falling back to local rules. ${detail}`);
       });
-      this.widget?.setEngineStatus(
+      this.applyEnginePresentation(
         'Fallback',
         'warn',
         `${result.engineName} unavailable — using local rules. ${detail}`
@@ -849,7 +913,7 @@ class ChunkReaderContent {
       'openai-compatible': 'AI',
       spacy: 'spaCy'
     };
-    this.widget?.setEngineStatus(
+    this.applyEnginePresentation(
       labels[result.engineId] ?? result.engineName,
       'ok',
       result.engineName
@@ -861,7 +925,7 @@ class ChunkReaderContent {
     this.throttledLog('chunk-failure', () => {
       console.error('[Chunk Reader] Chunking failed:', message);
     });
-    this.widget?.setEngineStatus('Error', 'error', message);
+    this.applyEnginePresentation('Error', 'error', message);
   }
 
   private async highlightAtPoint(x: number, y: number, fromClick: boolean): Promise<void> {

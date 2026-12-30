@@ -1,6 +1,6 @@
 {
   "name": "chunk-reader",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Chrome/Edge extension for multilingual chunk-by-chunk reading training",
   "type": "module",

@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
+### Added
+
+- 1-click Local ONNX enable and pause toggle directly on the on-page floating control pill engine badge, with emerald active styling, amber fallback state, immediate rechunking of the active paragraph, and automatic return to the prior non-ONNX engine (`Local rules` or `Custom AI`).
+- Always-visible **Enable ONNX** / **Pause ONNX** quick control bar at the top of the extension popup, synced across popup, storage, and active tabs.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

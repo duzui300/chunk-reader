@@ -25,7 +25,7 @@ Adaptive dark-surface highlight with next-chunk preview and Spotlight paragraph 
 
 ### Floating control pill
 
-Draggable pill with play and pause, +/-25 WPM, S/M/L granularity, Spotlight toggle, engine status dot, and hairline reading progress bar:
+Draggable pill with play and pause, +/-25 WPM, S/M/L granularity, Spotlight toggle, 1-click Local ONNX enable/pause badge, and hairline reading progress bar:
 
 <p align="center">
   <img src="docs/screenshots/floating-pill.png" alt="Floating control pill with WPM, granularity, spotlight toggle, and reading progress bar" width="420" />
@@ -33,7 +33,7 @@ Draggable pill with play and pause, +/-25 WPM, S/M/L granularity, Spotlight togg
 
 ### Extension popup
 
-Per-site pause bar, chunking engine selector, granularity, natural-rhythm pacing, Highlight and Underline styles, and five color swatches:
+Per-site pause bar, 1-click **Enable ONNX** / **Pause ONNX** quick bar, chunking engine selector, granularity, natural-rhythm pacing, Highlight and Underline styles, and five color swatches:
 
 <p align="center">
   <img src="docs/screenshots/popup-settings.png" alt="Chunk Reader popup settings" width="680" />
@@ -68,9 +68,9 @@ To test on a local HTML page, open [tests/fixtures/reading-sample.html](tests/fi
 | `S` (while reading) | Toggle Spotlight focus mode |
 | `Escape` | Pause the pacer and clear the highlight |
 
-The draggable floating pill persists its position per tab and provides play and pause, +/-25 WPM, **S** / **M** / **L** granularity, a Spotlight toggle, an engine status dot, a hairline reading progress bar, minimize, and close controls.
+The draggable floating pill persists its position per tab and provides play and pause, +/-25 WPM, **S** / **M** / **L** granularity, a Spotlight toggle, a clickable engine badge to enable or pause the Local ONNX model in one click, a hairline reading progress bar, minimize, and close controls.
 
-In the popup, you can pause Chunk Reader on the current hostname (**Pause site**), switch between **Highlight** and **Underline** styles, toggle **Next-chunk preview**, **Natural rhythm pacing**, **Hover highlight**, and **Keyboard navigation**, and pick from five color swatches.
+In the popup, you can pause Chunk Reader on the current hostname (**Pause site**), enable or pause the Local ONNX model from the top quick bar (**Enable ONNX** / **Pause ONNX**), switch between **Highlight** and **Underline** styles, toggle **Next-chunk preview**, **Natural rhythm pacing**, **Hover highlight**, and **Keyboard navigation**, and pick from five color swatches.
 
 ### Granularity
 
@@ -128,7 +128,7 @@ The optional API key is stored unencrypted in `chrome.storage.local`, is never l
 npm install        # install dependencies
 npm run dev        # rebuild dist/ on source changes
 npm run type-check # strict TypeScript check
-npm test           # Vitest unit tests (74 tests across 4 files)
+npm test           # Vitest unit tests (80 tests across 4 files)
 npm run build      # type-check and production build into dist/
 npm run icons      # regenerate public/icons/*.png
 ```

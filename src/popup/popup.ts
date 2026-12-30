@@ -36,6 +36,9 @@ const enabledInput = byId<HTMLInputElement>('enabled');
 const siteBar = byId<HTMLDivElement>('site-bar');
 const siteLabel = byId<HTMLSpanElement>('site-label');
 const toggleSiteButton = byId<HTMLButtonElement>('toggle-site');
+const onnxBar = byId<HTMLDivElement>('onnx-bar');
+const onnxBarLabel = byId<HTMLSpanElement>('onnx-bar-label');
+const toggleOnnxButton = byId<HTMLButtonElement>('toggle-onnx');
 const engineInputs = [
   ...document.querySelectorAll<HTMLInputElement>('input[name="engine"]')
 ];
@@ -70,6 +73,7 @@ const swatchButtons = [...document.querySelectorAll<HTMLButtonElement>('.swatch'
 const saveState = byId<HTMLSpanElement>('save-state');
 
 let settings: ExtensionSettings;
+let previousNonOnnxEngine: 'local-rule' | 'openai-compatible' = 'local-rule';
 let activeHostname: string | null = null;
 let pendingPatch: Partial<ExtensionSettings> = {};
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -140,6 +144,24 @@ function renderSwatches(activeColor: string): void {
   }
 }
 
+function rememberNonOnnxEngine(engine: ExtensionSettings['engine']): void {
+  if (engine === 'local-rule' || engine === 'openai-compatible') {
+    previousNonOnnxEngine = engine;
+  }
+}
+
+function renderOnnxBar(): void {
+  const isOnnx = settings.engine === 'local-onnx';
+  onnxBar.classList.toggle('is-active', isOnnx);
+  onnxBarLabel.textContent = isOnnx
+    ? 'Local ONNX model active'
+    : settings.engine === 'openai-compatible'
+      ? 'ONNX paused (Custom AI)'
+      : 'ONNX paused (Local rules)';
+  toggleOnnxButton.textContent = isOnnx ? 'Pause ONNX' : 'Enable ONNX';
+  toggleOnnxButton.setAttribute('aria-pressed', String(isOnnx));
+}
+
 function renderSiteBar(): void {
   if (!activeHostname) {
     siteBar.hidden = true;
@@ -154,6 +176,7 @@ function renderSiteBar(): void {
 }
 
 function hydrate(): void {
+  rememberNonOnnxEngine(settings.engine);
   enabledInput.checked = settings.enabled;
 
   for (const input of engineInputs) input.checked = input.value === settings.engine;
@@ -185,6 +208,7 @@ function hydrate(): void {
 
   renderSwatches(settings.themeColor);
   updateEnginePanel();
+  renderOnnxBar();
   renderSiteBar();
 }
 
@@ -385,12 +409,27 @@ function bindEvents(): void {
     queueSave({ disabledHosts }, 0);
   });
 
+  toggleOnnxButton.addEventListener('click', () => {
+    if (settings.engine !== 'local-onnx') {
+      rememberNonOnnxEngine(settings.engine);
+    }
+    const nextEngine = settings.engine === 'local-onnx' ? previousNonOnnxEngine : 'local-onnx';
+    settings = { ...settings, engine: nextEngine };
+    for (const input of engineInputs) input.checked = input.value === nextEngine;
+    updateEnginePanel();
+    renderOnnxBar();
+    queueSave({ engine: nextEngine }, 0);
+  });
+
   for (const input of engineInputs) {
     input.addEventListener('change', () => {
       if (!input.checked) return;
       if (!isEngineType(input.value)) return;
-      queueSave({ engine: input.value }, 0);
+      rememberNonOnnxEngine(input.value);
+      settings = { ...settings, engine: input.value };
       updateEnginePanel();
+      renderOnnxBar();
+      queueSave({ engine: input.value }, 0);
     });
   }
 

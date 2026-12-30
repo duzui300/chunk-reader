@@ -58,14 +58,21 @@ interface FakeElement {
   disabled: boolean;
   type: string;
   dataset: Record<string, string>;
-  classList: { toggle: (name: string, active?: boolean) => void };
+  attributes: Record<string, string>;
+  classList: {
+    toggle: (name: string, active?: boolean) => void;
+    contains: (name: string) => boolean;
+  };
   setAttribute: (name: string, value: string) => void;
+  getAttribute: (name: string) => string | null;
   addEventListener: (type: string, handler: () => void) => void;
   dispatch: (type: string) => void;
 }
 
 function createFakeElement(id?: string, value = ''): FakeElement {
   const listeners = new Map<string, Array<() => void>>();
+  const classes = new Set<string>();
+  const attributes: Record<string, string> = {};
   return {
     id,
     value,
@@ -75,8 +82,24 @@ function createFakeElement(id?: string, value = ''): FakeElement {
     disabled: false,
     type: '',
     dataset: {},
-    classList: { toggle: () => {} },
-    setAttribute: () => {},
+    attributes,
+    classList: {
+      toggle: (name: string, active?: boolean) => {
+        if (active === undefined) {
+          if (classes.has(name)) classes.delete(name);
+          else classes.add(name);
+        } else if (active) {
+          classes.add(name);
+        } else {
+          classes.delete(name);
+        }
+      },
+      contains: (name: string) => classes.has(name)
+    },
+    setAttribute: (name: string, attrValue: string) => {
+      attributes[name] = attrValue;
+    },
+    getAttribute: (name: string) => attributes[name] ?? null,
     addEventListener: (type, handler) => {
       const handlers = listeners.get(type) ?? [];
       handlers.push(handler);
@@ -100,6 +123,9 @@ function createPopupDom(): PopupDom {
     'site-bar',
     'site-label',
     'toggle-site',
+    'onnx-bar',
+    'onnx-bar-label',
+    'toggle-onnx',
     'onnx-panel',
     'onnx-base-url',
     'onnx-level-mode',
@@ -299,5 +325,121 @@ describe('popup settings saving', () => {
 
     expect(dom.byId('onnx-test-result').dataset.tone).toBe('error');
     expect(dom.byId('onnx-test-result').textContent).toContain('loopback address');
+  });
+
+  it('enables and pauses Local ONNX in one click from the top quick bar and persists changes', async () => {
+    const dom = createPopupDom();
+    const patches: Partial<ExtensionSettings>[] = [];
+    mockState.saveImpl = (patch) => {
+      patches.push(patch);
+      mockState.settings = { ...mockState.settings, ...patch };
+      return Promise.resolve(structuredClone(mockState.settings));
+    };
+
+    await loadPopup();
+
+    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(false);
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Local rules)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+    expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('false');
+    expect(dom.byId('onnx-panel').hidden).toBe(true);
+
+    dom.byId('toggle-onnx').dispatch('click');
+    await flushMicrotasks();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(true);
+    expect(dom.byId('onnx-bar-label').textContent).toBe('Local ONNX model active');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Pause ONNX');
+    expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('true');
+    expect(dom.engineInputs.find((i) => i.value === 'local-onnx')?.checked).toBe(true);
+    expect(dom.byId('onnx-panel').hidden).toBe(false);
+    expect(patches).toEqual([{ engine: 'local-onnx' }]);
+
+    dom.byId('toggle-onnx').dispatch('click');
+    await flushMicrotasks();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(false);
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Local rules)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+    expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('false');
+    expect(dom.engineInputs.find((i) => i.value === 'local-rule')?.checked).toBe(true);
+    expect(dom.byId('onnx-panel').hidden).toBe(true);
+    expect(patches).toEqual([{ engine: 'local-onnx' }, { engine: 'local-rule' }]);
+  });
+
+  it('restores openai-compatible when pausing ONNX after starting from Custom AI', async () => {
+    const dom = createPopupDom();
+    mockState.settings = { ...structuredClone(DEFAULT_SETTINGS), engine: 'openai-compatible' };
+    const patches: Partial<ExtensionSettings>[] = [];
+    mockState.saveImpl = (patch) => {
+      patches.push(patch);
+      mockState.settings = { ...mockState.settings, ...patch };
+      return Promise.resolve(structuredClone(mockState.settings));
+    };
+
+    await loadPopup();
+
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Custom AI)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+
+    dom.byId('toggle-onnx').dispatch('click');
+    await flushMicrotasks();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(dom.byId('onnx-bar-label').textContent).toBe('Local ONNX model active');
+    expect(dom.byId('onnx-panel').hidden).toBe(false);
+    expect(dom.byId('openai-panel').hidden).toBe(true);
+
+    dom.byId('toggle-onnx').dispatch('click');
+    await flushMicrotasks();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Custom AI)');
+    expect(dom.engineInputs.find((i) => i.value === 'openai-compatible')?.checked).toBe(true);
+    expect(dom.byId('onnx-panel').hidden).toBe(true);
+    expect(dom.byId('openai-panel').hidden).toBe(false);
+    expect(patches).toEqual([{ engine: 'local-onnx' }, { engine: 'openai-compatible' }]);
+  });
+
+  it('syncs the ONNX quick bar on external chrome.storage.onChanged updates', async () => {
+    const dom = createPopupDom();
+    const listeners: Array<(changes: any, areaName: string) => void> = [];
+    (globalThis as any).chrome = {
+      storage: {
+        onChanged: {
+          addListener: (fn: (changes: any, areaName: string) => void) => {
+            listeners.push(fn);
+          }
+        }
+      }
+    };
+
+    await loadPopup();
+    expect(listeners).toHaveLength(1);
+    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(false);
+
+    listeners[0](
+      { settings: { newValue: { ...structuredClone(DEFAULT_SETTINGS), engine: 'local-onnx' } } },
+      'local'
+    );
+
+    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(true);
+    expect(dom.byId('onnx-bar-label').textContent).toBe('Local ONNX model active');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Pause ONNX');
+    expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('true');
+    expect(dom.byId('onnx-panel').hidden).toBe(false);
+
+    listeners[0](
+      { settings: { newValue: { ...structuredClone(DEFAULT_SETTINGS), engine: 'local-rule' } } },
+      'local'
+    );
+
+    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(false);
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Local rules)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+    expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('false');
+    expect(dom.byId('onnx-panel').hidden).toBe(true);
   });
 });
