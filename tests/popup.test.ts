@@ -313,7 +313,7 @@ describe('popup settings saving', () => {
 
     expect(dom.byId('onnx-test-result').dataset.tone).toBe('error');
     expect(dom.byId('onnx-test-result').textContent).toBe(
-      'Cannot reach local ONNX server. Start it from multilingual-semantic-chunker or keep using offline fallback.'
+      'Cannot reach local ONNX server. Start it from multilingual-idea-unit-chunker or keep using offline fallback.'
     );
 
     nextHealthResponse = {

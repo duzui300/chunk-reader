@@ -34,7 +34,7 @@ Trade-off: the registry is per document and cheap to recreate; recreating it on 
 
 ### 2. Local ONNX neural chunker (9 languages)
 
-`LocalOnnxChunker` talks to the companion [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) local ONNX Runtime HTTP server for `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`.
+`LocalOnnxChunker` talks to the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX Runtime HTTP server for `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`.
 
 - **Loopback enforcement.** `buildLocalOnnxUrl` accepts only `http:` or `https:` URLs targeting `127.0.0.1`, `localhost`, or `::1`, rejecting remote hosts before any fetch runs.
 - **Service worker proxy.** Content scripts send validated `chunk-reader:onnx-chunk` runtime messages (never including `baseUrl`). The service worker reads `localOnnxConfig` from `chrome.storage.local` and executes `POST /chunk` with an `AbortController` timeout. Popup health checks use `chunk-reader:onnx-health` (`GET /health`) and allow a custom `baseUrl` override only from extension pages (`!sender.tab`).

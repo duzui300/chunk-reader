@@ -313,7 +313,7 @@ function formatOnnxHealthError(message: string): string {
     lower.includes('load failed') ||
     lower.includes('timed out');
   if (unreachable) {
-    return 'Cannot reach local ONNX server. Start it from multilingual-semantic-chunker or keep using offline fallback.';
+    return 'Cannot reach local ONNX server. Start it from multilingual-idea-unit-chunker or keep using offline fallback.';
   }
   return message;
 }

@@ -17,7 +17,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- Local 9-language ONNX neural chunker (`LocalOnnxChunker`) for `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`, connecting to the companion `multilingual-semantic-chunker` loopback server (`127.0.0.1`, `localhost`, or `::1`).
+- Local 9-language ONNX neural chunker (`LocalOnnxChunker`) for `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`, connecting to the companion `multilingual-idea-unit-chunker` loopback server (`127.0.0.1`, `localhost`, or `::1`).
 - 3-tier `Auto (S/M/L Neural DP)` decoding plus explicit `Fine (1+2)` and `Coarse (2 only)` overrides, UTF-16 offset validation, LRU-200 caching, in-flight request deduplication, service worker proxy (`chunk-reader:onnx-chunk` and `chunk-reader:onnx-health`), and automatic fallback to `LocalRuleChunker`.
 - Multilingual readable-block detection (`looksReadableBlock`) in `DomLocator` covering Latin scripts (`en`, `es`, `fr`, `de`, `it`, `pt`) and CJK or Hangul scripts (`zh`, `ja`, `ko`).
 - Popup Local ONNX configuration panel with Endpoint URL, Level mode, Language selector, companion repository link, and `Test Server` health status with clear offline hints.

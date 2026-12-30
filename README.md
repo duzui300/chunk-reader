@@ -2,7 +2,7 @@
 
 A Manifest V3 browser extension for Chrome and Edge that highlights reading text in meaningful idea units (chunks) across 9 languages (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`).
 
-Chunk Reader renders highlights through the CSS Custom Highlight API, so web pages keep their original DOM, event listeners, and layout. It works offline out of the box for English via local phrase rules, and unlocks 9-language neural chunking when paired with the companion [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) local ONNX server or an OpenAI-compatible API endpoint.
+Chunk Reader renders highlights through the CSS Custom Highlight API, so web pages keep their original DOM, event listeners, and layout. It works offline out of the box for English via local phrase rules, and unlocks 9-language neural chunking when paired with the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server or an OpenAI-compatible API endpoint.
 
 ![Chunk Reader highlighting syntactic phrases on an English article](docs/screenshots/hero-reading.png)
 
@@ -10,7 +10,7 @@ Chunk Reader renders highlights through the CSS Custom Highlight API, so web pag
 
 - **Zero DOM mutation.** Renders highlights via `CSS.highlights` without wrapping or splitting text nodes, keeping React, Vue, Next.js pages, and inline code blocks intact.
 - **9-language reading support.** Detects readable blocks across Latin scripts (`en`, `es`, `fr`, `de`, `it`, `pt`, minimum 20 letters) and CJK or Hangul scripts (`zh`, `ja`, `ko`, minimum 12 characters).
-- **Three chunking engines with automatic fallback.** Starts immediately offline with the English rule engine, upgrades to the 9-language [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) local ONNX server with 3-tier `Auto (S/M/L Neural DP)` decoding, or connects to any OpenAI-compatible API.
+- **Three chunking engines with automatic fallback.** Starts immediately offline with the English rule engine, upgrades to the 9-language [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server with 3-tier `Auto (S/M/L Neural DP)` decoding, or connects to any OpenAI-compatible API.
 - **Parafoveal preview and natural-rhythm pacer.** Highlights the active unit, previews the next unit, weights Latin, CJK, and Hangul character density, and adds subtle pauses at neural clause boundaries (`endLevel === 2`), punctuation, and paragraph breaks.
 - **Light and dark page adaptation.** Detects dark page backgrounds and adjusts highlight opacity and contrast automatically, supporting both **Highlight** and **Underline** styles plus **Spotlight** dimming.
 - **Viewport-aware navigation.** Starts reading from the paragraph in your current viewport, pauses per site with one click, skips citation superscripts and ARIA chrome, and ignores accidental mouse jitter during keyboard reading.
@@ -51,7 +51,7 @@ npm run build
 1. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and select `dist/`.
 3. Open any English article and move your mouse over a paragraph, or press `Space` to start pacing from the current viewport. Press `Alt+C` to toggle reading mode.
-4. For 9-language neural chunking, start the companion [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) local ONNX server, choose **Local Chunk Model (ONNX)** in the popup, and click **Test Server**.
+4. For 9-language neural chunking, start the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server, choose **Local Chunk Model (ONNX)** in the popup, and click **Test Server**.
 
 To test on a local HTML page, open [tests/fixtures/reading-sample.html](tests/fixtures/reading-sample.html) after turning on **Allow access to file URLs** on the extension details page.
 
@@ -84,7 +84,7 @@ In the popup, you can pause Chunk Reader on the current hostname (**Pause site**
 
 ### Local ONNX Model (9 Languages)
 
-Powered by the companion [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) local ONNX Runtime HTTP server for `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`.
+Powered by the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX Runtime HTTP server for `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`.
 
 - **Compact INT8 model.** Runs a 39 MB INT8 ONNX model (`model_int8.onnx`) locally on CPU with `0.00%` structural violations across the 9 supported languages.
 - **3-tier neural DP decoding.** **Auto (S/M/L Neural DP)** passes the active `short`, `standard`, or `long` granularity directly to the server's neural DP decoder. You can also force **Fine (1+2)** or **Coarse (2 only)** boundary modes.
@@ -93,7 +93,7 @@ Powered by the companion [multilingual-semantic-chunker](https://github.com/duzu
 
 Quick 2-step setup:
 
-1. Clone [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker), download the `39.37 MB` INT8 bundle (`v3/minilm_v3_pruned45k/`) from [Hugging Face (`duzui9039/multilingual-semantic-chunker`)](https://huggingface.co/duzui9039/multilingual-semantic-chunker), and start the local server with `python scripts/run_server.py --model-dir hf_bundle/v3/minilm_v3_pruned45k` (or `scripts/start_server.ps1` on Windows).
+1. Clone [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker), download the `39.37 MB` INT8 bundle (`v3/minilm_v3_pruned45k/`) from [Hugging Face (`duzui9039/multilingual-idea-unit-chunker`)](https://huggingface.co/duzui9039/multilingual-idea-unit-chunker), and start the local server with `python scripts/run_server.py --model-dir hf_bundle/v3/minilm_v3_pruned45k` (or `scripts/start_server.ps1` on Windows).
 2. Open the Chunk Reader popup and click **Enable ONNX** (defaults to `http://127.0.0.1:8765`, **Auto (S/M/L Neural DP)**, and **Auto Detect** language), then click **Test Server**. You can also toggle ONNX on or paused in one click directly from the floating control pill.
 
 ### Local rules (default offline engine)
@@ -201,13 +201,13 @@ Reload the extension on `chrome://extensions` after each build, then reload the 
 - Requires Chrome or Edge 105+ for the CSS Custom Highlight API. Other browsers are untested.
 - Scans only the top document frame. Text inside iframes and open page shadow roots is not scanned.
 - Block detection skips navigation, buttons, forms, `pre` and `code`, citation superscripts, math containers, and short UI labels (fewer than 20 Latin letters or 12 CJK/Hangul characters).
-- The offline **Local rules** engine targets English syntax. For the other 8 languages (`es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`), run the [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) local ONNX server or configure **Custom AI**.
+- The offline **Local rules** engine targets English syntax. For the other 8 languages (`es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`), run the [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server or configure **Custom AI**.
 - Settings live in a single `chrome.storage.local` object, so concurrent writes across views resolve as last write wins.
 
 ## Troubleshooting
 
 - **Nothing highlights.** Reload the tab after installing or reloading the extension, check whether the site is paused in the popup, press `Alt+C`, and verify Chrome or Edge 105+. Content scripts cannot run on `chrome://` pages or the Chrome Web Store.
-- **Status dot shows `Fallback`.** Start the local server from [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) (`scripts/start_server.ps1` or `python scripts/run_server.py`) for Local ONNX, or verify your **Custom AI** endpoint using the popup test button. Hover the pill status dot to see the last error.
+- **Status dot shows `Fallback`.** Start the local server from [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) (`scripts/start_server.ps1` or `python scripts/run_server.py`) for Local ONNX, or verify your **Custom AI** endpoint using the popup test button. Hover the pill status dot to see the last error.
 - **No highlight on a local `file://` page.** Turn on **Allow access to file URLs** on the extension details page.
 - **Shortcut does nothing.** Check `chrome://extensions/shortcuts` for conflicts on `Alt+C`.
 
