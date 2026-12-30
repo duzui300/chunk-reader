@@ -510,6 +510,106 @@ describe('offscreen decoder unit tests (deterministic)', () => {
       { char_idx: closeEnd, level: 2 }
     ]);
   });
+
+  it('applies transitional DP em/en-dash boundary bonus while excluding numeric ranges', () => {
+    const dashAwareOffsets = (s: string): Array<[number, number]> => {
+      const spans: Array<[number, number]> = [];
+      let i = 0;
+      while (i < s.length) {
+        if (/\s/.test(s[i])) {
+          i += 1;
+          continue;
+        }
+        if (s[i] === '\u2014' || s[i] === '\u2013') {
+          spans.push([i, i + 1]);
+          i += 1;
+          continue;
+        }
+        let j = i;
+        while (j < s.length && !/\s/.test(s[j]) && s[j] !== '\u2014' && s[j] !== '\u2013') {
+          j += 1;
+        }
+        spans.push([i, j]);
+        i = j;
+      }
+      return spans;
+    };
+
+    // Post-dash boundary (agentic—|and, pBreak=0.326) beats downstream narrative agency | to be (0.942)
+    const sNew =
+      'We consider \u201cagentic routers\u201d and \u201cnarrative agency\u201d to be ' +
+      'ambiguously agentic\u2014and narrative agency to be ambiguously ' +
+      'persona-like\u2014for the reasons discussed above.';
+    const offsetsNew = dashAwareOffsets(sNew);
+    const probsNew: Array<[number, number, number]> = offsetsNew.map(() => [0.96, 0.03, 0.01]);
+    const em1 = sNew.indexOf('\u2014');
+    const em2 = sNew.indexOf('\u2014', em1 + 1);
+    const idxEm1 = offsetsNew.findIndex(([s, e]) => s === em1 && e === em1 + 1);
+    const idxEm2 = offsetsNew.findIndex(([s, e]) => s === em2 && e === em2 + 1);
+    const idxAgency1 = offsetsNew.findIndex(([s, e]) => sNew.slice(s, e) === 'agency\u201d');
+    const idxAgency2 = offsetsNew.findIndex(([s, e]) => sNew.slice(s, e) === 'agency' && s > em1);
+    probsNew[idxAgency1] = [0.02, 0.96, 0.02];
+    probsNew[idxEm1] = [0.674, 0.05, 0.276];
+    probsNew[idxAgency2] = [0.058, 0.93, 0.012];
+    probsNew[idxEm2] = [0.244, 0.076, 0.68];
+
+    const dpNew = decodeProbsToBreaksDp(sNew, offsetsNew, probsNew, 'en', 'standard');
+    const posNew = new Set(dpNew.map((b) => b.char_idx));
+    expect(posNew.has(em1 + 1)).toBe(true);
+    expect(posNew.has(em2 + 1)).toBe(true);
+    expect(posNew.has(offsetsNew[idxAgency2][1])).toBe(false);
+
+    // Pre-dash boundary (emotions|—like, pBreak=0.582) receives bonus and beats competing non-dash break
+    const sPre =
+      'They appear to express emotions\u2014like frustration when struggling with a ' +
+      'task\u2014despite no explicit training.';
+    const offsetsPre = dashAwareOffsets(sPre);
+    const probsPre: Array<[number, number, number]> = offsetsPre.map(() => [0.96, 0.03, 0.01]);
+    const emPre1 = sPre.indexOf('\u2014');
+    const emPre2 = sPre.indexOf('\u2014', emPre1 + 1);
+    const idxEmotions = offsetsPre.findIndex(([s, e]) => sPre.slice(s, e) === 'emotions');
+    const idxFrust = offsetsPre.findIndex(([s, e]) => sPre.slice(s, e) === 'frustration');
+    const idxEmPre2 = offsetsPre.findIndex(([s, e]) => s === emPre2 && e === emPre2 + 1);
+    probsPre[idxEmotions] = [0.418, 0.5, 0.082];
+    probsPre[idxFrust] = [0.2, 0.75, 0.05];
+    probsPre[idxEmPre2] = [0.15, 0.7, 0.15];
+
+    const dpPre = decodeProbsToBreaksDp(sPre, offsetsPre, probsPre, 'en', 'standard');
+    const posPre = new Set(dpPre.map((b) => b.char_idx));
+    expect(posPre.has(emPre1)).toBe(true);
+    expect(posPre.has(offsetsPre[idxFrust][1])).toBe(false);
+
+    // Numeric en-dash ranges (2020–2025, 10–20) must NOT receive the dash bonus
+    const rangeCases: Array<[string, string, string]> = [
+      [
+        'The annual longitudinal study spanning 2020\u20132025 recorded steady growth across every region.',
+        '2020',
+        '2025'
+      ],
+      [
+        'This year\u2019s report recorded 10\u201320 percent steady growth across every coastal region.',
+        '10',
+        'percent'
+      ]
+    ];
+    for (const [textNum, leftTok, cleanTok] of rangeCases) {
+      const offsetsNum = dashAwareOffsets(textNum);
+      const probsNum: Array<[number, number, number]> = offsetsNum.map(() => [0.96, 0.03, 0.01]);
+      const enIdx = textNum.indexOf('\u2013');
+      const idxLeft = offsetsNum.findIndex(([s, e]) => textNum.slice(s, e) === leftTok);
+      const idxEn = offsetsNum.findIndex(([s, e]) => s === enIdx && e === enIdx + 1);
+      const idxClean = offsetsNum.findIndex(([s, e]) => textNum.slice(s, e) === cleanTok);
+      probsNum[idxLeft] = [0.65, 0.35, 0.0];
+      probsNum[idxEn] = [0.65, 0.35, 0.0];
+      probsNum[idxClean] = [0.45, 0.55, 0.0];
+
+      const dpNum = decodeProbsToBreaksDp(textNum, offsetsNum, probsNum, 'en', 'standard');
+      const posNum = new Set(dpNum.map((b) => b.char_idx));
+      expect(posNum.has(enIdx)).toBe(false);
+      expect(posNum.has(enIdx + 1)).toBe(false);
+      expect(posNum.has(offsetsNum[idxClean][1])).toBe(true);
+    }
+  });
 });
 
 const localModelDir = process.env.LOCAL_ONNX_MODEL_DIR;

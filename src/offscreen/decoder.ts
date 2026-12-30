@@ -48,6 +48,7 @@ interface DpCandidate {
   isDanglingFunc: boolean;
   isMidKatakana: boolean;
   isListItemStart: boolean;
+  isDashBoundary: boolean;
 }
 
 export const SUPPORTED_LANGS: readonly SupportedLang[] = [
@@ -1175,6 +1176,42 @@ function isAsciiDigit(ch: string): boolean {
   return code >= 0x30 && code <= 0x39;
 }
 
+function isDashBoundary(text: string, idx: number): boolean {
+  const n = text.length;
+  let nextPos = idx;
+  while (nextPos < n && isSpace(text[nextPos])) nextPos += 1;
+
+  if (idx > 0 && DASH_SEPARATORS.has(text[idx - 1])) {
+    let prevNonSpace = idx - 2;
+    while (prevNonSpace >= 0 && isSpace(text[prevNonSpace])) prevNonSpace -= 1;
+    if (
+      prevNonSpace >= 0 &&
+      isAsciiDigit(text[prevNonSpace]) &&
+      nextPos < n &&
+      isAsciiDigit(text[nextPos])
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  if (nextPos < n && DASH_SEPARATORS.has(text[nextPos])) {
+    let afterDash = nextPos + 1;
+    while (afterDash < n && isSpace(text[afterDash])) afterDash += 1;
+    if (
+      idx > 0 &&
+      isAsciiDigit(text[idx - 1]) &&
+      afterDash < n &&
+      isAsciiDigit(text[afterDash])
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
 function isDpSentenceEnd(text: string, idx: number): boolean {
   if (!isSentenceTerminal(text, idx)) return false;
   return isValidLocalBoundary(text, idx);
@@ -1405,6 +1442,10 @@ function solveSegmentDp(
     if (cand.isDanglingFunc) cost += profile.danglingFuncPenalty;
     if (cand.isMidKatakana && pBreak < 0.35) cost += 1.5;
     if (cand.isListItemStart && pBreak >= 0.25) cost -= 0.65;
+    // Transitional Phase 3/v0.4 heuristic (slated for Phase 4 model absorption & retirement).
+    if (cand.isDashBoundary && pBreak >= 0.20) {
+      cost -= 0.50;
+    }
     splitCosts[idx + 1] = cost;
   }
 
@@ -1507,7 +1548,8 @@ export function decodeProbsToBreaksDp(
         isSentenceEnd: true,
         isDanglingFunc: false,
         isMidKatakana: false,
-        isListItemStart: false
+        isListItemStart: false,
+        isDashBoundary: false
       });
       continue;
     }
@@ -1530,7 +1572,8 @@ export function decodeProbsToBreaksDp(
       isSentenceEnd: false,
       isDanglingFunc,
       isMidKatakana,
-      isListItemStart
+      isListItemStart,
+      isDashBoundary: isDashBoundary(text, idx)
     });
   }
 
