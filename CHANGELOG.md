@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-30
+
+### Fixed
+
+- Hardened the built-in ONNX decoder (`src/offscreen/decoder.ts`) for bilingual and mixed-script prose:
+  - Added local script-aware intra-word integrity guards forbidding mid-word splits across Latin words, internal hyphens/apostrophes/slashes/decimals (`fine-tuned`, `we’ve`, `3.14`, `and/or`), Hangul eojeols, and Latin words suffixed by Korean bound particles (`architecture의`), while allowing CJK/Kana internal and cross-script boundaries regardless of block language.
+  - Made language detection (`detectLang`) dominant-script-aware (`1.8 × CJK/Kana/Hangul` vs Latin letters) so bilingual `EN + ZH` blocks classify as `en` while code-switched `zh+en`/`ja+en`/`ko+en` sentences classify as their matrix CJK/Hangul language.
+  - Replaced separate word/char DP length counting with a unified script-aware reading-unit prefix calibrated to the active profile (`spaced`, `unspaced`, `ko`).
+  - Applied Chinese, Japanese, Korean, Latin, and inline list marker `(1)`/`(2)` anti-orphan and bound-particle guards locally across all languages (while protecting Japanese Kanji from Chinese particle filtering).
+  - Expanded `KNOWN_ABBREVS` (`al.`, `cf.`, `vol.`, `pp.`, `ph.d.`, `z.b.`, `mme.`, `p.ej.`, etc.) and added a single-letter initial guard (`J. K. Rowling`) so citations and initials never trigger false sentence breaks.
+  - Treated explicit line breaks (`\n`) in multi-line blocks as hard level-2 DP segment boundaries so bilingual translations never merge across lines.
+  - Added left single curly quote (`‘`) to opening punctuation, added `%`, `％`, `‰`, `°`, `℃` to closing punctuation, and fixed ASCII opening-quote detection and rewind after `：`, `—`, and `(` without breaking closing quotes.
+
 ## [0.4.1] - 2026-12-30
 
 ### Fixed

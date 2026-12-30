@@ -303,6 +303,213 @@ describe('offscreen decoder unit tests (deterministic)', () => {
     const dpLong = decodeProbsToBreaksDp(text, offsets, probs, 'en', 'long');
     expect(dpLong.some((b) => b.char_idx === offsets[idxInvolve][1])).toBe(true);
   });
+
+  it('uses dominant-script language detection for bilingual and mixed-script text', () => {
+    const bilingualEnZh =
+      'Third, because the LLM is actively simulating emergent traits of the Assistant persona, ' +
+      'these internal representations can shift when models are fine-tuned on narrow domains, ' +
+      'as observed in Wang et al. (2025) and Chen et al. (2025) across diverse benchmarks.\n' +
+      '第三，由于LLM正在主动模拟助手角色中涌现的特征，这些内部表征可能会发生偏移，' +
+      '正如我们在Wang等人（2025）和Chen等人（2025）的基准测试中所观察到的那样。';
+    expect(detectLang(bilingualEnZh)).toBe('en');
+    expect(
+      detectLang('这篇 paper 讨论了 Transformer 的 scaling law，但实验结果并不支持作者最初的 hypothesis。')
+    ).toBe('zh');
+    expect(
+      detectLang('この研究では large language model の reasoning ability について詳しく分析している。')
+    ).toBe('ja');
+    expect(
+      detectLang('이 논문은 Transformer architecture의 효율성을 실험적으로 분석한다.')
+    ).toBe('ko');
+    expect(detectLang('CSS Custom Highlight APIを使った日本語テスト')).toBe('ja');
+  });
+
+  it('enforces local intra-word integrity and multi-script guards across all languages', () => {
+    const textMix = '正如Wang等人和Chen等人分析representations以及fine-tuned和3.14还有and/or。';
+    const cMid = textMix.indexOf('Chen') + 1;
+    const repMid = textMix.indexOf('representations') + 10;
+    const hyMid = textMix.indexOf('fine-tuned') + 5;
+    const decMid = textMix.indexOf('3.14') + 2;
+    const slMid = textMix.indexOf('and/or') + 4;
+    const wangEnd = textMix.indexOf('Wang') + 4;
+
+    const offsets: Array<[number, number]> = [
+      [0, 2],
+      [2, wangEnd],
+      [wangEnd, textMix.indexOf('Chen')],
+      [textMix.indexOf('Chen'), cMid],
+      [cMid, textMix.indexOf('Chen') + 4],
+      [textMix.indexOf('Chen') + 4, textMix.indexOf('representations')],
+      [textMix.indexOf('representations'), repMid],
+      [repMid, textMix.indexOf('representations') + 15],
+      [textMix.indexOf('representations') + 15, textMix.indexOf('fine-tuned')],
+      [textMix.indexOf('fine-tuned'), hyMid],
+      [hyMid, textMix.indexOf('fine-tuned') + 10],
+      [textMix.indexOf('fine-tuned') + 10, textMix.indexOf('3.14')],
+      [textMix.indexOf('3.14'), decMid],
+      [decMid, textMix.indexOf('3.14') + 4],
+      [textMix.indexOf('3.14') + 4, textMix.indexOf('and/or')],
+      [textMix.indexOf('and/or'), slMid],
+      [slMid, textMix.length - 1],
+      [textMix.length - 1, textMix.length]
+    ];
+    const badTok = new Set([3, 6, 9, 12, 15]);
+    const labels = offsets.map((_, i) => (badTok.has(i) || i === 1 ? 1 : 0));
+    expect(decodeTokenPredictionsToBreaks(textMix, offsets, labels, 'zh')).toEqual([
+      { char_idx: wangEnd, level: 1 }
+    ]);
+
+    // Korean Latin+bound-particle integrity (architecture|의 blocked)
+    const koMix = '이 논문은 Transformer architecture의 효율성을 분석한다.';
+    const archStart = koMix.indexOf('architecture');
+    const archEnd = archStart + 'architecture'.length;
+    const koOffsets: Array<[number, number]> = [
+      [0, 1],
+      [2, 5],
+      [6, 17],
+      [archStart, archEnd],
+      [archEnd, archEnd + 1],
+      [archEnd + 2, koMix.indexOf('분석한다.') - 1],
+      [koMix.indexOf('분석한다.'), koMix.length]
+    ];
+    expect(decodeTokenPredictionsToBreaks(koMix, koOffsets, [0, 0, 0, 1, 1, 0, 0], 'ko')).toEqual([
+      { char_idx: archEnd + 1, level: 1 }
+    ]);
+
+    // English dangling 'the' blocked even when block lang is 'zh'
+    const zhEnArt = '我们观察到 traits of the Assistant persona 在变化。';
+    const theEnd = zhEnArt.indexOf('the') + 3;
+    const zaOffsets: Array<[number, number]> = [
+      [0, 5],
+      [6, 12],
+      [13, 15],
+      [16, theEnd],
+      [theEnd + 1, zhEnArt.indexOf('Assistant') + 9],
+      [zhEnArt.indexOf('persona'), zhEnArt.indexOf('persona') + 7],
+      [zhEnArt.indexOf('在'), zhEnArt.length]
+    ];
+    const zaProbs: Array<[number, number, number]> = [
+      [0.9, 0.05, 0.05],
+      [0.9, 0.05, 0.05],
+      [0.9, 0.05, 0.05],
+      [0.01, 0.97, 0.02],
+      [0.9, 0.05, 0.05],
+      [0.1, 0.8, 0.1],
+      [0.9, 0.05, 0.05]
+    ];
+    const dpZa = decodeProbsToBreaksDp(zhEnArt, zaOffsets, zaProbs, 'zh', 'short');
+    expect(dpZa.every((b) => b.char_idx !== theEnd)).toBe(true);
+    expect(decodeTokenPredictionsToBreaks(zhEnArt, zaOffsets, [0, 0, 0, 1, 0, 0, 0], 'zh')).toEqual([]);
+
+    // Chinese '的' blocked even when block lang is 'en'
+    const enZh = 'Results hold.\n我们看了一本有趣的书。';
+    const dePos = enZh.indexOf('的');
+    const ezOffsets: Array<[number, number]> = [
+      [0, 7],
+      [8, 13],
+      [14, 16],
+      [16, 17],
+      [17, 19],
+      [19, dePos],
+      [dePos, dePos + 1],
+      [dePos + 1, enZh.length]
+    ];
+    const ezBreaks = decodeTokenPredictionsToBreaks(enZh, ezOffsets, [0, 2, 0, 0, 0, 1, 0, 0], 'en');
+    expect(ezBreaks.every((b) => b.char_idx !== dePos)).toBe(true);
+  });
+
+  it('guards abbreviations, initials, explicit newlines, closing symbols, and ASCII opening quotes', () => {
+    // Expanded KNOWN_ABBREVS (al.) and single-letter initials (J. K. Rowling)
+    const cite = 'Observed in Wang et al. (2025) and J. K. Rowling wrote this book.';
+    const words = cite.split(' ');
+    const offsetsC: Array<[number, number]> = [];
+    let p = 0;
+    for (const w of words) {
+      offsetsC.push([p, p + w.length]);
+      p += w.length + 1;
+    }
+    const probsC: Array<[number, number, number]> = offsetsC.map(() => [0.95, 0.03, 0.02]);
+    const dpC = decodeProbsToBreaksDp(cite, offsetsC, probsC, 'en', 'standard');
+    const forbidden = new Set([
+      cite.indexOf('al.') + 3,
+      cite.indexOf('J.') + 2,
+      cite.indexOf('K.') + 2
+    ]);
+    expect(dpC.every((b) => !forbidden.has(b.char_idx))).toBe(true);
+
+    // Explicit newline forces hard level-2 segment boundary across all granularities
+    const multiline = 'First line without period\n第二行没有句号继续阅读';
+    const nlPos = multiline.indexOf('\n');
+    const mlOffsets: Array<[number, number]> = [
+      [0, 5],
+      [6, 10],
+      [11, 18],
+      [19, nlPos],
+      [nlPos + 1, nlPos + 4],
+      [nlPos + 4, multiline.length]
+    ];
+    const mlProbs: Array<[number, number, number]> = mlOffsets.map(() => [0.95, 0.03, 0.02]);
+    for (const gran of ['short', 'standard', 'long'] as const) {
+      const dpMl = decodeProbsToBreaksDp(multiline, mlOffsets, mlProbs, 'en', gran);
+      expect(dpMl).toContainEqual({ char_idx: nlPos, level: 2 });
+    }
+
+    // Closing symbols (%, ℃) attach cleanly
+    const pctText = 'Efficiency rose 50% at 20℃ today.';
+    const pctOffsets: Array<[number, number]> = [
+      [0, 10],
+      [11, 15],
+      [16, 18],
+      [18, 19],
+      [20, 22],
+      [23, 25],
+      [25, 26],
+      [27, 33]
+    ];
+    expect(decodeTokenPredictionsToBreaks(pctText, pctOffsets, [0, 0, 1, 0, 0, 1, 0, 0], 'en')).toEqual([
+      { char_idx: 19, level: 1 },
+      { char_idx: 26, level: 1 }
+    ]);
+
+    // ASCII opening quote after ： rewinds cleanly; left single curly quote ‘ never stranded;
+    // closing quote after — stays valid
+    const quoteZh = '他说："明天再试一次。"大家都同意。';
+    const qzOffsets: Array<[number, number]> = [
+      [0, 2],
+      [2, 4],
+      [4, 11],
+      [11, 12],
+      [12, quoteZh.length]
+    ];
+    expect(decodeTokenPredictionsToBreaks(quoteZh, qzOffsets, [0, 1, 0, 2, 0], 'zh')).toEqual([
+      { char_idx: 3, level: 1 },
+      { char_idx: 12, level: 2 }
+    ]);
+
+    const singleQ = 'Read \u2018carefully\u2019 now.';
+    const sqOffsets: Array<[number, number]> = [
+      [0, 4],
+      [5, 6],
+      [6, 15],
+      [15, 16],
+      [17, 21]
+    ];
+    expect(decodeTokenPredictionsToBreaks(singleQ, sqOffsets, [0, 1, 0, 0, 0], 'en')).toEqual([]);
+
+    const dashClose = '"Perhaps\u2014" But he stopped.';
+    const closeEnd = dashClose.indexOf('" But') + 1;
+    const dcOffsets: Array<[number, number]> = [
+      [0, 1],
+      [1, 8],
+      [8, 10],
+      [11, 14],
+      [15, 17],
+      [18, dashClose.length]
+    ];
+    expect(decodeTokenPredictionsToBreaks(dashClose, dcOffsets, [0, 0, 2, 0, 0, 0], 'en')).toEqual([
+      { char_idx: closeEnd, level: 2 }
+    ]);
+  });
 });
 
 const localModelDir = process.env.LOCAL_ONNX_MODEL_DIR;
