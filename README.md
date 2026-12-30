@@ -93,8 +93,8 @@ Powered by the companion [multilingual-semantic-chunker](https://github.com/duzu
 
 Quick 2-step setup:
 
-1. Clone [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker) and start the local server with `scripts/start_server.ps1` (Windows) or `python scripts/run_server.py`.
-2. Open the Chunk Reader popup, select **Local Chunk Model (ONNX)** (defaults to `http://127.0.0.1:8765`, **Auto (S/M/L Neural DP)**, and **Auto Detect** language), and click **Test Server**.
+1. Clone [multilingual-semantic-chunker](https://github.com/duzui300/multilingual-semantic-chunker), download the `39.37 MB` INT8 bundle (`v3/minilm_v3_pruned45k/`) from [Hugging Face (`duzui9039/multilingual-semantic-chunker`)](https://huggingface.co/duzui9039/multilingual-semantic-chunker), and start the local server with `python scripts/run_server.py --model-dir hf_bundle/v3/minilm_v3_pruned45k` (or `scripts/start_server.ps1` on Windows).
+2. Open the Chunk Reader popup and click **Enable ONNX** (defaults to `http://127.0.0.1:8765`, **Auto (S/M/L Neural DP)**, and **Auto Detect** language), then click **Test Server**. You can also toggle ONNX on or paused in one click directly from the floating control pill.
 
 ### Local rules (default offline engine)
 
