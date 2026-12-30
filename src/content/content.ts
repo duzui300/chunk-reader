@@ -7,6 +7,8 @@ import type { CompletionResponse, CompletionTransport } from '../chunker/engines
 import { createDefaultRegistry, type ChunkerRegistry, type ChunkResult } from '../chunker/registry';
 import {
   clampWpm,
+  type BrowserOnnxConfig,
+  type BrowserOnnxRuntimeState,
   type ExtensionSettings,
   type Granularity,
   type LocalOnnxConfig,
@@ -72,6 +74,14 @@ function sameOpenAIConfig(left: OpenAIConfig, right: OpenAIConfig): boolean {
     left.apiKey === right.apiKey &&
     left.model === right.model &&
     (left.timeoutMs ?? DEFAULT_TIMEOUT_MS) === (right.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  );
+}
+
+function sameBrowserOnnxConfig(left: BrowserOnnxConfig, right: BrowserOnnxConfig): boolean {
+  return (
+    left.levelMode === right.levelMode &&
+    left.lang === right.lang &&
+    left.timeoutMs === right.timeoutMs
   );
 }
 
@@ -188,7 +198,9 @@ function createBackgroundTransport(): CompletionTransport {
     });
 }
 
-function createBackgroundOnnxTransport(): OnnxChunkTransport {
+function createBackgroundOnnxMessageTransport(
+  messageType: 'chunk-reader:onnx-chunk' | 'chunk-reader:browser-onnx-chunk'
+): OnnxChunkTransport {
   return (request) =>
     new Promise<OnnxChunkResponse>((resolve, reject) => {
       if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
@@ -199,7 +211,7 @@ function createBackgroundOnnxTransport(): OnnxChunkTransport {
       try {
         chrome.runtime.sendMessage(
           {
-            type: 'chunk-reader:onnx-chunk',
+            type: messageType,
             request: {
               text: request.text,
               lang: request.lang,
@@ -240,6 +252,14 @@ function createBackgroundOnnxTransport(): OnnxChunkTransport {
     });
 }
 
+function createBackgroundOnnxTransport(): OnnxChunkTransport {
+  return createBackgroundOnnxMessageTransport('chunk-reader:onnx-chunk');
+}
+
+function createBackgroundBrowserOnnxTransport(): OnnxChunkTransport {
+  return createBackgroundOnnxMessageTransport('chunk-reader:browser-onnx-chunk');
+}
+
 class ChunkReaderContent {
   private readonly locator = new DomLocator();
   private readonly chunkCache = new LRUCache<string, Promise<ChunkResult>>(CHUNK_CACHE_LIMIT);
@@ -247,6 +267,8 @@ class ChunkReaderContent {
 
   private settings!: ExtensionSettings;
   private previousNonOnnxEngine: 'local-rule' | 'openai-compatible' = 'local-rule';
+  private preferredOnnxEngine: 'browser-onnx' | 'local-onnx' = 'browser-onnx';
+  private browserOnnxState: BrowserOnnxRuntimeState = { phase: 'stopped' };
   private registry: ChunkerRegistry | null = null;
   private renderer: ChunkHighlightRenderer | null = null;
   private widget: FloatWidget | null = null;
@@ -333,7 +355,25 @@ class ChunkReaderContent {
   private readonly handleRuntimeMessage = (message: unknown): void => {
     if (!message || typeof message !== 'object') return;
     const record = message as Record<string, unknown>;
-    if (record.type === 'chunk-reader:toggle') this.toggleEnabled();
+    if (record.type === 'chunk-reader:toggle') {
+      this.toggleEnabled();
+      return;
+    }
+    if (
+      record.type === 'chunk-reader:browser-onnx-state' &&
+      record.state &&
+      typeof record.state === 'object'
+    ) {
+      const prevPhase = this.browserOnnxState.phase;
+      this.browserOnnxState = record.state as BrowserOnnxRuntimeState;
+      if (this.runtimeInitialized && this.settings.engine === 'browser-onnx') {
+        this.applyEnginePresentation();
+        if (this.browserOnnxState.phase === 'ready' && prevPhase !== 'ready') {
+          this.chunkCache.clear();
+          void this.rechunkActive();
+        }
+      }
+    }
   };
 
   private readonly handleMutations = (mutations: MutationRecord[]): void => {
@@ -469,7 +509,13 @@ class ChunkReaderContent {
   private rememberNonOnnxEngine(engine: ExtensionSettings['engine']): void {
     if (engine === 'local-rule' || engine === 'openai-compatible') {
       this.previousNonOnnxEngine = engine;
+    } else if (engine === 'browser-onnx' || engine === 'local-onnx') {
+      this.preferredOnnxEngine = engine;
     }
+  }
+
+  private isOnnxEngine(engine: ExtensionSettings['engine']): boolean {
+    return engine === 'browser-onnx' || engine === 'local-onnx';
   }
 
   private shouldBeActive(settings: ExtensionSettings): boolean {
@@ -505,7 +551,8 @@ class ChunkReaderContent {
     this.registry = createDefaultRegistry(
       sanitizeSettingsForRegistry(this.settings),
       createBackgroundTransport(),
-      createBackgroundOnnxTransport()
+      createBackgroundOnnxTransport(),
+      createBackgroundBrowserOnnxTransport()
     );
 
     this.renderer = new ChunkHighlightRenderer();
@@ -537,7 +584,7 @@ class ChunkReaderContent {
         progress: null,
         engineLabel: presentation.label,
         engineTone: presentation.tone,
-        onnxActive: this.settings.engine === 'local-onnx'
+        onnxActive: this.isOnnxEngine(this.settings.engine)
       },
       {
         onTogglePacer: () => this.togglePacer(),
@@ -589,9 +636,34 @@ class ChunkReaderContent {
       );
     } else {
       this.applyEnginePresentation();
+      if (this.settings.engine === 'browser-onnx') {
+        this.requestBrowserOnnxStatus();
+      }
     }
 
     this.reportState();
+  }
+
+  private requestBrowserOnnxStatus(): void {
+    try {
+      if (typeof chrome === 'undefined' || !chrome.runtime?.id) return;
+      chrome.runtime.sendMessage(
+        { type: 'chunk-reader:browser-onnx-status' },
+        (response: unknown) => {
+          void chrome.runtime.lastError;
+          if (!response || typeof response !== 'object') return;
+          const record = response as Record<string, unknown>;
+          if (record.state && typeof record.state === 'object') {
+            this.browserOnnxState = record.state as BrowserOnnxRuntimeState;
+            if (this.settings.engine === 'browser-onnx') {
+              this.applyEnginePresentation();
+            }
+          }
+        }
+      );
+    } catch {
+      // Ignore if extension context was reloaded.
+    }
   }
 
   private deactivate(): void {
@@ -655,6 +727,10 @@ class ChunkReaderContent {
     }
 
     const openAIConfigChanged = !sameOpenAIConfig(next.openAIConfig, previous.openAIConfig);
+    const browserOnnxConfigChanged = !sameBrowserOnnxConfig(
+      next.browserOnnxConfig,
+      previous.browserOnnxConfig
+    );
     const onnxConfigChanged = !sameLocalOnnxConfig(
       next.localOnnxConfig,
       previous.localOnnxConfig
@@ -663,6 +739,8 @@ class ChunkReaderContent {
       next.engine !== previous.engine ||
       (openAIConfigChanged &&
         (next.engine === 'openai-compatible' || previous.engine === 'openai-compatible')) ||
+      (browserOnnxConfigChanged &&
+        (next.engine === 'browser-onnx' || previous.engine === 'browser-onnx')) ||
       (onnxConfigChanged &&
         (next.engine === 'local-onnx' || previous.engine === 'local-onnx'));
     const granularityChanged = next.granularity !== previous.granularity;
@@ -671,10 +749,14 @@ class ChunkReaderContent {
       this.registry = createDefaultRegistry(
         sanitizeSettingsForRegistry(next),
         createBackgroundTransport(),
-        createBackgroundOnnxTransport()
+        createBackgroundOnnxTransport(),
+        createBackgroundBrowserOnnxTransport()
       );
       this.chunkCache.clear();
       this.applyEnginePresentation();
+      if (next.engine === 'browser-onnx') {
+        this.requestBrowserOnnxStatus();
+      }
     }
 
     if (granularityChanged) {
@@ -720,7 +802,35 @@ class ChunkReaderContent {
     }
   }
 
-  private enginePresentation(): { label: string; tone: WidgetTone } {
+  private enginePresentation(): { label: string; tone: WidgetTone; detail?: string } {
+    if (this.settings.engine === 'browser-onnx') {
+      if (this.browserOnnxState.phase === 'downloading') {
+        const pct =
+          typeof this.browserOnnxState.progress === 'number'
+            ? Math.round(this.browserOnnxState.progress)
+            : 0;
+        return {
+          label: pct > 0 ? `${pct}%` : 'ONNX…',
+          tone: 'warn',
+          detail: this.browserOnnxState.detail ?? `Downloading built-in ONNX model (${pct}%).`
+        };
+      }
+      if (this.browserOnnxState.phase === 'loading') {
+        return {
+          label: 'Loading',
+          tone: 'warn',
+          detail: this.browserOnnxState.detail ?? 'Loading built-in ONNX model into WebAssembly.'
+        };
+      }
+      if (this.browserOnnxState.phase === 'error') {
+        return {
+          label: 'Fallback',
+          tone: 'warn',
+          detail: this.browserOnnxState.detail ?? 'Browser ONNX failed to load.'
+        };
+      }
+      return { label: 'ONNX', tone: 'ok' };
+    }
     if (this.settings.engine === 'local-onnx') return { label: 'ONNX', tone: 'ok' };
     if (this.settings.engine === 'openai-compatible') return { label: 'AI', tone: 'ok' };
     if (this.settings.engine === 'spacy') return { label: 'spaCy', tone: 'warn' };
@@ -731,14 +841,17 @@ class ChunkReaderContent {
     const presentation = this.enginePresentation();
     const resolvedLabel = label ?? presentation.label;
     const resolvedTone = tone ?? presentation.tone;
-    const onnxActive = this.settings.engine === 'local-onnx';
+    const resolvedDetail = detail ?? presentation.detail;
+    const onnxActive = this.isOnnxEngine(this.settings.engine);
 
     let tooltip: string;
     if (onnxActive) {
-      if ((resolvedTone === 'warn' || resolvedTone === 'error') && detail) {
-        tooltip = `${detail} Click to pause ONNX (use offline rules).`;
+      if ((resolvedTone === 'warn' || resolvedTone === 'error') && resolvedDetail) {
+        tooltip = `${resolvedDetail} Click to stop ONNX and free model RAM.`;
+      } else if (this.settings.engine === 'browser-onnx') {
+        tooltip = 'Built-in Browser ONNX active. Click to stop & free model RAM.';
       } else {
-        tooltip = 'Local ONNX model active. Click to pause (switch to offline rules).';
+        tooltip = 'Local ONNX server active. Click to stop (switch to offline rules).';
       }
     } else {
       const defaultDetail =
@@ -747,8 +860,12 @@ class ChunkReaderContent {
           : this.settings.engine === 'spacy'
             ? 'spaCy syntax engine active.'
             : 'Local offline rules active.';
-      const baseDetail = detail ? `${detail.replace(/\.?$/, '.')}` : defaultDetail;
-      tooltip = `${baseDetail} Click to enable Local ONNX model.`;
+      const baseDetail = resolvedDetail ? `${resolvedDetail.replace(/\.?$/, '.')}` : defaultDetail;
+      const startTarget =
+        this.preferredOnnxEngine === 'local-onnx'
+          ? 'Local ONNX server'
+          : 'built-in Browser ONNX model';
+      tooltip = `${baseDetail} Click to start ${startTarget}.`;
     }
 
     this.widget?.setEngineStatus(resolvedLabel, resolvedTone, tooltip, {
@@ -761,23 +878,35 @@ class ChunkReaderContent {
     if (this.renderer && !this.renderer.isSupported) return;
 
     let nextEngine: ExtensionSettings['engine'];
-    if (this.settings.engine === 'local-onnx') {
+    if (this.isOnnxEngine(this.settings.engine)) {
+      this.preferredOnnxEngine = this.settings.engine as 'browser-onnx' | 'local-onnx';
       nextEngine = this.previousNonOnnxEngine;
+      if (this.settings.engine === 'browser-onnx') {
+        this.browserOnnxState = { phase: 'stopped', cached: this.browserOnnxState.cached };
+      }
     } else {
       this.rememberNonOnnxEngine(this.settings.engine);
-      nextEngine = 'local-onnx';
+      nextEngine = this.preferredOnnxEngine;
+      if (nextEngine === 'browser-onnx' && this.browserOnnxState.phase !== 'ready') {
+        this.browserOnnxState = {
+          phase: 'loading',
+          detail: 'Starting built-in ONNX model…',
+          cached: this.browserOnnxState.cached
+        };
+      }
     }
 
     this.settings = { ...this.settings, engine: nextEngine };
     this.registry = createDefaultRegistry(
       sanitizeSettingsForRegistry(this.settings),
       createBackgroundTransport(),
-      createBackgroundOnnxTransport()
+      createBackgroundOnnxTransport(),
+      createBackgroundBrowserOnnxTransport()
     );
     this.chunkCache.clear();
     this.applyEnginePresentation();
     void this.rechunkActive();
-    this.persistSettings({ engine: nextEngine }, 'toggle local ONNX model');
+    this.persistSettings({ engine: nextEngine }, 'toggle ONNX model');
   }
 
   private changeWpm(wpm: number): void {
@@ -908,11 +1037,15 @@ class ChunkReaderContent {
     }
 
     const labels: Record<string, string> = {
+      'browser-onnx': 'ONNX',
       'local-onnx': 'ONNX',
       'local-rule': 'Local',
       'openai-compatible': 'AI',
       spacy: 'spaCy'
     };
+    if (result.engineId === 'browser-onnx' && this.browserOnnxState.phase !== 'ready') {
+      this.browserOnnxState = { ...this.browserOnnxState, phase: 'ready', cached: true };
+    }
     this.applyEnginePresentation(
       labels[result.engineId] ?? result.engineName,
       'ok',

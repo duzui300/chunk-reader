@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- **Built-in Browser ONNX Engine (`browser-onnx`)** running `onnxruntime-web` (WebAssembly) inside a Manifest V3 Offscreen Document (`src/offscreen/offscreen.html`) with true 1-click start/stop lifecycle and instant 100% RAM release via `chrome.offscreen.closeDocument()`.
+- First-use streaming download of the `39.37 MB` pruned INT8 bundle (`model_int8.onnx`, `tokenizer.json`, `inference_config.json`) from Hugging Face with live percentage progress in the popup quick bar and on-page floating pill, persisted in the browser Cache API (`chunk-reader-onnx-v3`) for sub-second warm starts.
+- Pure-TypeScript SentencePiece Unigram Viterbi tokenizer (`src/offscreen/tokenizer.ts`) with exact `Precompiled` Double-Array Trie normalization and UTF-16 offset alignment, plus a full TypeScript port of the 9-language detector, overlapping sliding-window stitcher, CJK fused opening-punctuation rewind, argmax post-guards, and S/M/L Neural DP decoder (`src/offscreen/decoder.ts`).
+- `BrowserOnnxChunker` adapter with LRU-200 cache, in-flight deduplication, 12,000-character safety cap, and automatic fallback to `LocalRuleChunker`.
+- Popup **Built-in ONNX Model (Browser)** settings panel with level mode, language selector, live runtime status, and **Clear Model Cache** control.
+- Python-verified 9-language + emoji + CJK-quote + >600-token sliding-window parity fixture (`tests/fixtures/onnx-parity-fixture.json`) and deterministic plus live WASM parity tests (`tests/offscreen-decoder.test.ts`).
+
+### Changed
+
+- Updated 1-click **Start ONNX** / **Stop ONNX** quick bar and floating pill badge to default to the zero-setup `browser-onnx` engine while preserving `local-onnx`, `local-rule`, and `openai-compatible` intact (and remembering `local-onnx` if the user explicitly switched to the local HTTP server).
+- Updated `manifest.json` with `"offscreen"` permission, `'wasm-unsafe-eval'` extension pages CSP, and `minimum_chrome_version: "109"`; configured `vite.config.ts` to ship only the minimal `ort-wasm-simd-threaded.{wasm,mjs}` files in `dist/ort/`.
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

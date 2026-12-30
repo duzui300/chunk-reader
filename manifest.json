@@ -1,12 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Chunk Reader - Multilingual Reading Assistant",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Train phrase-by-phrase chunk reading across 9 languages with instant highlight and auto-pacing.",
-  "minimum_chrome_version": "105",
+  "minimum_chrome_version": "109",
   "permissions": [
-    "storage"
+    "storage",
+    "offscreen"
   ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
   "host_permissions": [
     "<all_urls>"
   ],

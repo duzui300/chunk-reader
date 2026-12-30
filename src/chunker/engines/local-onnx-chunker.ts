@@ -300,9 +300,13 @@ export async function fetchLocalOnnxHealth(
   }
 }
 
-function validateOnnxChunks(source: string, items: OnnxChunkItem[]): TextChunk[] {
+export function validateOnnxChunks(
+  source: string,
+  items: OnnxChunkItem[],
+  engineLabel = 'Local ONNX server'
+): TextChunk[] {
   if (items.length === 0) {
-    throw new Error('Local ONNX server returned no chunks');
+    throw new Error(`${engineLabel} returned no chunks`);
   }
 
   const result: TextChunk[] = [];
@@ -318,13 +322,13 @@ function validateOnnxChunks(source: string, items: OnnxChunkItem[]): TextChunk[]
       endOffset > source.length
     ) {
       throw new Error(
-        `Local ONNX server returned out-of-bounds chunk offsets [${startOffset}, ${endOffset}) for text length ${source.length}`
+        `${engineLabel} returned out-of-bounds chunk offsets [${startOffset}, ${endOffset}) for text length ${source.length}`
       );
     }
 
     if (startOffset < prevEnd) {
       throw new Error(
-        `Local ONNX server returned overlapping chunk offsets (${startOffset} < ${prevEnd})`
+        `${engineLabel} returned overlapping chunk offsets (${startOffset} < ${prevEnd})`
       );
     }
 

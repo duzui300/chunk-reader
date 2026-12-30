@@ -2,7 +2,7 @@
 
 A Manifest V3 browser extension for Chrome and Edge that highlights reading text in meaningful idea units (chunks) across 9 languages (`en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`).
 
-Chunk Reader renders highlights through the CSS Custom Highlight API, so web pages keep their original DOM, event listeners, and layout. It works offline out of the box for English via local phrase rules, and unlocks 9-language neural chunking when paired with the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server or an OpenAI-compatible API endpoint.
+Chunk Reader renders highlights through the CSS Custom Highlight API, so web pages keep their original DOM, event listeners, and layout. It works offline out of the box for English via local phrase rules, and unlocks zero-setup 9-language neural chunking directly inside the browser via WebAssembly (Chrome MV3 Offscreen Document + `onnxruntime-web`) with true 1-click start/stop memory release — or optionally connects to the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX HTTP server or an OpenAI-compatible API endpoint.
 
 ![Chunk Reader highlighting syntactic phrases on an English article](docs/screenshots/hero-reading.png)
 
@@ -10,7 +10,7 @@ Chunk Reader renders highlights through the CSS Custom Highlight API, so web pag
 
 - **Zero DOM mutation.** Renders highlights via `CSS.highlights` without wrapping or splitting text nodes, keeping React, Vue, Next.js pages, and inline code blocks intact.
 - **9-language reading support.** Detects readable blocks across Latin scripts (`en`, `es`, `fr`, `de`, `it`, `pt`, minimum 20 letters) and CJK or Hangul scripts (`zh`, `ja`, `ko`, minimum 12 characters).
-- **Three chunking engines with automatic fallback.** Starts immediately offline with the English rule engine, upgrades to the 9-language [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server with 3-tier `Auto (S/M/L Neural DP)` decoding, or connects to any OpenAI-compatible API.
+- **Four chunking engines with automatic fallback.** Starts immediately offline with the English rule engine, upgrades with 1 click to the **Built-in ONNX Model (Browser)** running a 39.4 MB pruned INT8 model in WebAssembly (cached in browser Cache API, frees 100% of model RAM when stopped), optionally connects to the [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX HTTP server, or calls any OpenAI-compatible API.
 - **Parafoveal preview and natural-rhythm pacer.** Highlights the active unit, previews the next unit, weights Latin, CJK, and Hangul character density, and adds subtle pauses at neural clause boundaries (`endLevel === 2`), punctuation, and paragraph breaks.
 - **Light and dark page adaptation.** Detects dark page backgrounds and adjusts highlight opacity and contrast automatically, supporting both **Highlight** and **Underline** styles plus **Spotlight** dimming.
 - **Viewport-aware navigation.** Starts reading from the paragraph in your current viewport, pauses per site with one click, skips citation superscripts and ARIA chrome, and ignores accidental mouse jitter during keyboard reading.
@@ -33,7 +33,7 @@ Draggable pill with play and pause, +/-25 WPM, S/M/L granularity, Spotlight togg
 
 ### Extension popup
 
-Per-site pause bar, 1-click **Enable ONNX** / **Pause ONNX** quick bar, chunking engine selector, granularity, natural-rhythm pacing, Highlight and Underline styles, and five color swatches:
+Per-site pause bar, 1-click **Start ONNX** / **Stop ONNX** quick bar with live download progress and instant RAM release, chunking engine selector, granularity, natural-rhythm pacing, Highlight and Underline styles, and five color swatches:
 
 <p align="center">
   <img src="docs/screenshots/popup-settings.png" alt="Chunk Reader popup settings" width="680" />
@@ -41,7 +41,7 @@ Per-site pause bar, 1-click **Enable ONNX** / **Pause ONNX** quick bar, chunking
 
 ## Quick start
 
-Prerequisites: Node.js 18+, npm 9+, and Chrome or Edge 105+.
+Prerequisites: Node.js 18+, npm 9+, and Chrome or Edge 109+.
 
 ```bash
 npm install
@@ -51,7 +51,7 @@ npm run build
 1. Open `chrome://extensions` or `edge://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and select `dist/`.
 3. Open any English article and move your mouse over a paragraph, or press `Space` to start pacing from the current viewport. Press `Alt+C` to toggle reading mode.
-4. For 9-language neural chunking, start the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server, choose **Local Chunk Model (ONNX)** in the popup, and click **Test Server**.
+4. For zero-setup 9-language neural chunking, click **Start ONNX** in the popup quick bar (or click the engine badge on the floating pill). The first start downloads and caches the `39.37 MB` INT8 model bundle once; subsequent starts warm up from browser cache in under a second, and clicking **Stop ONNX** closes the Offscreen Document to release 100% of model memory immediately.
 
 To test on a local HTML page, open [tests/fixtures/reading-sample.html](tests/fixtures/reading-sample.html) after turning on **Allow access to file URLs** on the extension details page.
 
@@ -70,7 +70,7 @@ To test on a local HTML page, open [tests/fixtures/reading-sample.html](tests/fi
 
 The draggable floating pill persists its position per tab and provides play and pause, +/-25 WPM, **S** / **M** / **L** granularity, a Spotlight toggle, a clickable engine badge to enable or pause the Local ONNX model in one click, a hairline reading progress bar, minimize, and close controls.
 
-In the popup, you can pause Chunk Reader on the current hostname (**Pause site**), enable or pause the Local ONNX model from the top quick bar (**Enable ONNX** / **Pause ONNX**), switch between **Highlight** and **Underline** styles, toggle **Next-chunk preview**, **Natural rhythm pacing**, **Hover highlight**, and **Keyboard navigation**, and pick from five color swatches.
+In the popup, you can pause Chunk Reader on the current hostname (**Pause site**), start or stop the built-in ONNX model from the top quick bar (**Start ONNX** / **Stop ONNX**), switch between **Highlight** and **Underline** styles, toggle **Next-chunk preview**, **Natural rhythm pacing**, **Hover highlight**, and **Keyboard navigation**, and pick from five color swatches.
 
 ### Granularity
 
@@ -82,7 +82,15 @@ In the popup, you can pause Chunk Reader on the current hostname (**Pause site**
 
 ## Chunking engines
 
-### Local ONNX Model (9 Languages)
+### Built-in ONNX Model (Browser · Zero Setup · 9 Languages)
+
+Runs the `39.37 MB` pruned INT8 Multilingual-MiniLM model (`minilm_v3_pruned45k`) directly inside Chrome/Edge via an MV3 Offscreen Document (`src/offscreen/offscreen.html`) powered by `onnxruntime-web` (WebAssembly).
+
+- **1-click start & true memory release.** Click **Start ONNX** in the popup or click the floating pill engine badge to launch the Offscreen Document. Click **Stop ONNX** (or switch engines or turn off Chunk Reader) to call `chrome.offscreen.closeDocument()`, immediately terminating the WASM runtime and freeing 100% of model RAM.
+- **Download once, cache persistently.** On first start, downloads `model_int8.onnx`, `tokenizer.json`, and `inference_config.json` from [Hugging Face (`duzui9039/multilingual-idea-unit-chunker`)](https://huggingface.co/duzui9039/multilingual-idea-unit-chunker) with live progress updates and stores them in the browser Cache API (`chunk-reader-onnx-v3`). Subsequent starts load from cache in ~0.5 s. Use **Clear Model Cache** in the popup to remove cached weights at any time.
+- **Pure-TypeScript tokenizer & 3-tier neural DP.** Uses a pure-TS SentencePiece Unigram Viterbi tokenizer (with exact `Precompiled` normalizer and UTF-16 offset alignment), overlapping sliding windows (`512` window / `256` stride / `64` margin), and 3-tier `Auto (S/M/L Neural DP)` plus `Fine (1+2)` and `Coarse (2 only)` modes across `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`.
+
+### Local ONNX Server (HTTP · Fastest CPU)
 
 Powered by the companion [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX Runtime HTTP server for `en`, `es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, and `pt`.
 
@@ -118,7 +126,8 @@ Shown as **Soon** in the popup. `SpacyChunker` reserves the adapter interface fo
 ## Permissions and privacy
 
 - `storage`: stores settings, per-site pause list, and optional API key in `chrome.storage.local`.
-- `host_permissions: ["<all_urls>"]`: injects the content script, reads the active tab hostname for per-site pausing, and lets the service worker call the local ONNX server or a configured API host without page CORS restrictions.
+- `offscreen`: creates and closes the MV3 Offscreen Document (`src/offscreen/offscreen.html`) that hosts the built-in `onnxruntime-web` WASM model, allowing true 1-click memory release on stop.
+- `host_permissions: ["<all_urls>"]`: injects the content script, reads the active tab hostname for per-site pausing, and lets the service worker or offscreen runtime fetch the Hugging Face model bundle (on first start), the optional local ONNX server, or a configured API host without page CORS restrictions.
 
 The optional API key is stored unencrypted in `chrome.storage.local`, is never logged, and is sent only to the API endpoint you configure. Chunk Reader includes no analytics, telemetry, or remote code.
 
@@ -128,24 +137,27 @@ The optional API key is stored unencrypted in `chrome.storage.local`, is never l
 npm install        # install dependencies
 npm run dev        # rebuild dist/ on source changes
 npm run type-check # strict TypeScript check
-npm test           # Vitest unit tests (80 tests across 4 files)
+npm test           # Vitest unit tests (92 deterministic tests + optional live WASM parity)
 npm run build      # type-check and production build into dist/
 npm run icons      # regenerate public/icons/*.png
 ```
 
 ### Build layout
 
-Manifest V3 content scripts are classic scripts and cannot contain static ES module imports. Vite builds the popup page while `esbuild` bundles `src/content/content.ts` and `src/background/service-worker.ts` as IIFEs. `vite.config.ts` copies `manifest.json`, `content.css`, and `public/icons/` into `dist/`.
+Manifest V3 content scripts are classic scripts and cannot contain static ES module imports. Vite builds the popup and offscreen pages while `esbuild` bundles `src/content/content.ts` and `src/background/service-worker.ts` as IIFEs. `vite.config.ts` copies `manifest.json`, `content.css`, `public/icons/`, and only the minimal `onnxruntime-web` WASM runtime files (`ort-wasm-simd-threaded.wasm` and `ort-wasm-simd-threaded.mjs`) into `dist/`.
 
 ```text
 dist/
 ├── manifest.json
-├── content.js              # classic content script bundle
-├── content.css             # baseline highlight styles
-├── service-worker.js       # background bundle
-├── icons/                  # 16, 32, 48, 128 px icons
-├── src/popup/popup.html    # settings page
-└── assets/                 # hashed popup JS and CSS
+├── content.js                    # classic content script bundle
+├── content.css                   # baseline highlight styles
+├── service-worker.js             # background bundle
+├── icons/                        # 16, 32, 48, 128 px icons
+├── ort/                          # minimal onnxruntime-web WASM runtime (2 files)
+├── src/
+│   ├── offscreen/offscreen.html  # MV3 offscreen ONNX runtime page
+│   └── popup/popup.html          # settings page
+└── assets/                       # hashed popup and offscreen JS/CSS
 ```
 
 Reload the extension on `chrome://extensions` after each build, then reload the target tab.
@@ -153,8 +165,8 @@ Reload the extension on `chrome://extensions` after each build, then reload the 
 ### Project structure
 
 ```text
-├── manifest.json                     # MV3 manifest, commands, icons, permissions
-├── vite.config.ts                    # popup build and esbuild script bundling
+├── manifest.json                     # MV3 manifest, CSP, commands, icons, permissions
+├── vite.config.ts                    # popup/offscreen build, ORT WASM copy, esbuild scripts
 ├── scripts/generate-icons.mjs        # dependency-free PNG icon generator
 ├── public/icons/                     # generated extension icons
 ├── docs/
@@ -162,12 +174,17 @@ Reload the extension on `chrome://extensions` after each build, then reload the 
 │   ├── ARCHITECTURE.md               # design decisions and trade-offs
 │   └── screenshots/                  # README visual assets
 ├── src/
-│   ├── background/service-worker.ts  # commands, badge, ONNX and AI request proxy
+│   ├── background/service-worker.ts  # commands, badge, offscreen lifecycle, ONNX & AI proxy
+│   ├── offscreen/
+│   │   ├── offscreen.html, offscreen.ts # MV3 offscreen ORT-Web WASM runtime & Cache API
+│   │   ├── tokenizer.ts              # pure-TS SentencePiece Unigram + Precompiled normalizer
+│   │   └── decoder.ts                # 9-language detect, sliding windows, argmax & S/M/L DP
 │   ├── chunker/
 │   │   ├── types.ts                  # settings, chunk, granularity, ONNX and style types
 │   │   ├── base.ts                   # IChunkerEngine interface
 │   │   ├── registry.ts               # engine registry and fallback policy
 │   │   ├── engines/
+│   │   │   ├── browser-onnx-chunker.ts # built-in browser WASM ONNX adapter
 │   │   │   ├── local-onnx-chunker.ts # local 9-language ONNX HTTP adapter
 │   │   │   ├── local-rule-chunker.ts # offline compromise/two + 1D DP engine
 │   │   │   ├── openai-compatible-chunker.ts
@@ -191,14 +208,17 @@ Reload the extension on `chrome://extensions` after each build, then reload the 
 └── tests/
     ├── chunker.test.ts               # engine, pacer, renderer, locator, and storage tests
     ├── content.test.ts               # controller and navigation tests
+    ├── offscreen-decoder.test.ts     # 9-language tokenizer, decoder & optional live WASM parity
     ├── popup.test.ts                 # popup settings and ONNX controls tests
-    ├── service-worker.test.ts        # background proxy and badge tests
-    └── fixtures/reading-sample.html  # manual verification article
+    ├── service-worker.test.ts        # background proxy, offscreen lifecycle, and badge tests
+    └── fixtures/
+        ├── onnx-parity-fixture.json  # Python-verified 9-language + emoji + long-text fixture
+        └── reading-sample.html       # manual verification article
 ```
 
 ## Known limitations
 
-- Requires Chrome or Edge 105+ for the CSS Custom Highlight API. Other browsers are untested.
+- Requires Chrome or Edge 109+ for the CSS Custom Highlight API and MV3 Offscreen Documents. Other browsers are untested.
 - Scans only the top document frame. Text inside iframes and open page shadow roots is not scanned.
 - Block detection skips navigation, buttons, forms, `pre` and `code`, citation superscripts, math containers, and short UI labels (fewer than 20 Latin letters or 12 CJK/Hangul characters).
 - The offline **Local rules** engine targets English syntax. For the other 8 languages (`es`, `fr`, `ja`, `ko`, `de`, `zh`, `it`, `pt`), run the [multilingual-idea-unit-chunker](https://github.com/duzui300/multilingual-idea-unit-chunker) local ONNX server or configure **Custom AI**.

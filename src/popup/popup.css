@@ -189,6 +189,19 @@ button {
   color: var(--accent-text);
 }
 
+.onnx-bar {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.onnx-bar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
 .onnx-bar .onnx-dot {
   background: var(--muted);
 }
@@ -201,10 +214,42 @@ button {
   background: #16a34a;
 }
 
-.onnx-bar:not(.is-active) .onnx-toggle-btn {
+.onnx-bar.is-busy {
+  border-color: rgba(217, 119, 6, 0.4);
+}
+
+.onnx-bar.is-busy .onnx-dot {
+  background: #d97706;
+}
+
+.onnx-bar.is-error {
+  border-color: rgba(180, 35, 24, 0.4);
+}
+
+.onnx-bar.is-error .onnx-dot {
+  background: #dc2626;
+}
+
+.onnx-bar:not(.is-active):not(.is-busy) .onnx-toggle-btn {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-text);
+}
+
+.onnx-progress {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.onnx-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), #16a34a);
+  transition: width 0.18s ease;
 }
 
 .card {
@@ -320,6 +365,11 @@ button {
   font-weight: 700;
   letter-spacing: 0.05em;
   text-transform: uppercase;
+}
+
+.tag-accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
 }
 
 /* AI configuration panel */

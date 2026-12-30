@@ -34,6 +34,7 @@ vi.mock('../src/utils/storage', () => ({
   normalizeSettings: (raw: any) => ({ ...structuredClone(DEFAULT_SETTINGS), ...(raw ?? {}) }),
   isHostDisabled: () => false,
   isEngineType: (value: unknown) =>
+    value === 'browser-onnx' ||
     value === 'local-onnx' ||
     value === 'local-rule' ||
     value === 'openai-compatible' ||
@@ -57,6 +58,7 @@ interface FakeElement {
   hidden: boolean;
   disabled: boolean;
   type: string;
+  style: Record<string, string>;
   dataset: Record<string, string>;
   attributes: Record<string, string>;
   classList: {
@@ -81,6 +83,7 @@ function createFakeElement(id?: string, value = ''): FakeElement {
     hidden: false,
     disabled: false,
     type: '',
+    style: {},
     dataset: {},
     attributes,
     classList: {
@@ -126,6 +129,13 @@ function createPopupDom(): PopupDom {
     'onnx-bar',
     'onnx-bar-label',
     'toggle-onnx',
+    'onnx-bar-progress',
+    'onnx-bar-progress-fill',
+    'browser-onnx-panel',
+    'browser-onnx-level-mode',
+    'browser-onnx-lang',
+    'browser-onnx-status',
+    'clear-browser-onnx-cache',
     'onnx-panel',
     'onnx-base-url',
     'onnx-level-mode',
@@ -151,9 +161,13 @@ function createPopupDom(): PopupDom {
   ];
   for (const id of ids) elements.set(id, createFakeElement(id));
 
-  const engineInputs = ['local-onnx', 'local-rule', 'openai-compatible', 'spacy'].map((value) =>
-    createFakeElement('', value)
-  );
+  const engineInputs = [
+    'browser-onnx',
+    'local-onnx',
+    'local-rule',
+    'openai-compatible',
+    'spacy'
+  ].map((value) => createFakeElement('', value));
   const granularityInputs = ['short', 'standard', 'long'].map((value) =>
     createFakeElement('', value)
   );
@@ -274,8 +288,13 @@ describe('popup settings saving', () => {
     (globalThis as any).chrome = {
       runtime: {
         lastError: undefined,
+        onMessage: { addListener: () => {} },
         sendMessage: (message: unknown, callback: (resp: unknown) => void) => {
           sentMessages.push(message);
+          if ((message as any)?.type === 'chunk-reader:browser-onnx-status') {
+            callback({ ok: true, state: { phase: 'stopped', cached: false } });
+            return;
+          }
           callback(nextHealthResponse);
         }
       }
@@ -299,9 +318,10 @@ describe('popup settings saving', () => {
     dom.byId('test-onnx-server').dispatch('click');
     await flushMicrotasks();
 
-    expect(sentMessages).toEqual([
-      { type: 'chunk-reader:onnx-health', baseUrl: 'http://127.0.0.1:8765' }
-    ]);
+    expect(sentMessages).toContainEqual({
+      type: 'chunk-reader:onnx-health',
+      baseUrl: 'http://127.0.0.1:8765'
+    });
     expect(dom.byId('onnx-test-result').dataset.tone).toBe('ok');
     expect(dom.byId('onnx-test-result').textContent).toBe(
       'Connected: Multilingual-MiniLM (model_int8.onnx), 9 languages, 12 ms'
@@ -327,9 +347,27 @@ describe('popup settings saving', () => {
     expect(dom.byId('onnx-test-result').textContent).toContain('loopback address');
   });
 
-  it('enables and pauses Local ONNX in one click from the top quick bar and persists changes', async () => {
+  it('starts and stops built-in Browser ONNX in one click from the top quick bar, shows live download progress, and persists changes', async () => {
     const dom = createPopupDom();
     const patches: Partial<ExtensionSettings>[] = [];
+    const sentMessages: any[] = [];
+    const runtimeListeners: Array<(msg: unknown) => void> = [];
+    (globalThis as any).chrome = {
+      runtime: {
+        lastError: undefined,
+        onMessage: { addListener: (fn: any) => runtimeListeners.push(fn) },
+        sendMessage: (msg: any, cb?: (resp: unknown) => void) => {
+          sentMessages.push(msg);
+          if (msg.type === 'chunk-reader:browser-onnx-status') {
+            cb?.({ ok: true, state: { phase: 'stopped', cached: false } });
+          } else if (msg.type === 'chunk-reader:browser-onnx-clear-cache') {
+            cb?.({ ok: true, state: { phase: 'stopped', cached: false } });
+          } else {
+            cb?.({ ok: true });
+          }
+        }
+      }
+    };
     mockState.saveImpl = (patch) => {
       patches.push(patch);
       mockState.settings = { ...mockState.settings, ...patch };
@@ -339,37 +377,62 @@ describe('popup settings saving', () => {
     await loadPopup();
 
     expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(false);
-    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Local rules)');
-    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX stopped (0 MB RAM)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Start ONNX');
     expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('false');
-    expect(dom.byId('onnx-panel').hidden).toBe(true);
+    expect(dom.byId('browser-onnx-panel').hidden).toBe(true);
 
     dom.byId('toggle-onnx').dispatch('click');
     await flushMicrotasks();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(true);
-    expect(dom.byId('onnx-bar-label').textContent).toBe('Local ONNX model active');
-    expect(dom.byId('toggle-onnx').textContent).toBe('Pause ONNX');
+    expect(dom.engineInputs.find((i) => i.value === 'browser-onnx')?.checked).toBe(true);
+    expect(dom.byId('browser-onnx-panel').hidden).toBe(false);
+    expect(dom.byId('toggle-onnx').textContent).toBe('Stop ONNX');
     expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('true');
-    expect(dom.engineInputs.find((i) => i.value === 'local-onnx')?.checked).toBe(true);
-    expect(dom.byId('onnx-panel').hidden).toBe(false);
-    expect(patches).toEqual([{ engine: 'local-onnx' }]);
+    expect(patches).toEqual([{ engine: 'browser-onnx' }]);
+    expect(sentMessages.some((m) => m.type === 'chunk-reader:browser-onnx-start')).toBe(true);
 
+    // Live download progress update from offscreen runtime
+    runtimeListeners[0]({
+      type: 'chunk-reader:browser-onnx-state',
+      state: { phase: 'downloading', progress: 48, detail: 'Downloading model 48% (19.0 MB / 39.4 MB)' }
+    });
+    expect(dom.byId('onnx-bar').classList.contains('is-busy')).toBe(true);
+    expect(dom.byId('onnx-bar-label').textContent).toBe('Downloading model 48%');
+    expect(dom.byId('onnx-bar-progress').hidden).toBe(false);
+    expect(dom.byId('onnx-bar-progress-fill').style.width).toBe('48%');
+
+    // Ready state update
+    runtimeListeners[0]({
+      type: 'chunk-reader:browser-onnx-state',
+      state: { phase: 'ready', progress: 100, cached: true, loadMs: 410 }
+    });
+    expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(true);
+    expect(dom.byId('onnx-bar-label').textContent).toBe('Browser ONNX active');
+    expect(dom.byId('onnx-bar-progress').hidden).toBe(true);
+
+    // Stop ONNX releases offscreen document and returns to local-rule
     dom.byId('toggle-onnx').dispatch('click');
     await flushMicrotasks();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(false);
-    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Local rules)');
-    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX stopped (0 MB RAM)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Start ONNX');
     expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('false');
     expect(dom.engineInputs.find((i) => i.value === 'local-rule')?.checked).toBe(true);
-    expect(dom.byId('onnx-panel').hidden).toBe(true);
-    expect(patches).toEqual([{ engine: 'local-onnx' }, { engine: 'local-rule' }]);
+    expect(dom.byId('browser-onnx-panel').hidden).toBe(true);
+    expect(patches).toEqual([{ engine: 'browser-onnx' }, { engine: 'local-rule' }]);
+    expect(sentMessages.some((m) => m.type === 'chunk-reader:browser-onnx-stop')).toBe(true);
+
+    // Clear model cache button sends clear-cache message
+    dom.byId('clear-browser-onnx-cache').dispatch('click');
+    await flushMicrotasks();
+    expect(sentMessages.some((m) => m.type === 'chunk-reader:browser-onnx-clear-cache')).toBe(true);
   });
 
-  it('restores openai-compatible when pausing ONNX after starting from Custom AI', async () => {
+  it('restores openai-compatible when stopping ONNX after starting from Custom AI', async () => {
     const dom = createPopupDom();
     mockState.settings = { ...structuredClone(DEFAULT_SETTINGS), engine: 'openai-compatible' };
     const patches: Partial<ExtensionSettings>[] = [];
@@ -381,26 +444,25 @@ describe('popup settings saving', () => {
 
     await loadPopup();
 
-    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Custom AI)');
-    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX stopped (Custom AI)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Start ONNX');
 
     dom.byId('toggle-onnx').dispatch('click');
     await flushMicrotasks();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(dom.byId('onnx-bar-label').textContent).toBe('Local ONNX model active');
-    expect(dom.byId('onnx-panel').hidden).toBe(false);
+    expect(dom.byId('browser-onnx-panel').hidden).toBe(false);
     expect(dom.byId('openai-panel').hidden).toBe(true);
 
     dom.byId('toggle-onnx').dispatch('click');
     await flushMicrotasks();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Custom AI)');
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX stopped (Custom AI)');
     expect(dom.engineInputs.find((i) => i.value === 'openai-compatible')?.checked).toBe(true);
-    expect(dom.byId('onnx-panel').hidden).toBe(true);
+    expect(dom.byId('browser-onnx-panel').hidden).toBe(true);
     expect(dom.byId('openai-panel').hidden).toBe(false);
-    expect(patches).toEqual([{ engine: 'local-onnx' }, { engine: 'openai-compatible' }]);
+    expect(patches).toEqual([{ engine: 'browser-onnx' }, { engine: 'openai-compatible' }]);
   });
 
   it('syncs the ONNX quick bar on external chrome.storage.onChanged updates', async () => {
@@ -426,8 +488,8 @@ describe('popup settings saving', () => {
     );
 
     expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(true);
-    expect(dom.byId('onnx-bar-label').textContent).toBe('Local ONNX model active');
-    expect(dom.byId('toggle-onnx').textContent).toBe('Pause ONNX');
+    expect(dom.byId('onnx-bar-label').textContent).toBe('Local ONNX server active');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Stop ONNX');
     expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('true');
     expect(dom.byId('onnx-panel').hidden).toBe(false);
 
@@ -437,8 +499,8 @@ describe('popup settings saving', () => {
     );
 
     expect(dom.byId('onnx-bar').classList.contains('is-active')).toBe(false);
-    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX paused (Local rules)');
-    expect(dom.byId('toggle-onnx').textContent).toBe('Enable ONNX');
+    expect(dom.byId('onnx-bar-label').textContent).toBe('ONNX stopped (0 MB RAM)');
+    expect(dom.byId('toggle-onnx').textContent).toBe('Start ONNX');
     expect(dom.byId('toggle-onnx').getAttribute('aria-pressed')).toBe('false');
     expect(dom.byId('onnx-panel').hidden).toBe(true);
   });

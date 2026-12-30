@@ -15,6 +15,8 @@ const SETTINGS_KEY = 'settings';
 const DEFAULT_TIMEOUT_MS = 8000;
 const MIN_TIMEOUT_MS = 1000;
 const MAX_TIMEOUT_MS = 30000;
+const DEFAULT_BROWSER_ONNX_TIMEOUT_MS = 120000;
+const MAX_BROWSER_ONNX_TIMEOUT_MS = 180000;
 const MAX_DISABLED_HOSTS = 200;
 
 const HEX_COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -26,6 +28,7 @@ function cloneSettings(settings: ExtensionSettings): ExtensionSettings {
   return {
     ...settings,
     disabledHosts: [...settings.disabledHosts],
+    browserOnnxConfig: { ...settings.browserOnnxConfig },
     localOnnxConfig: { ...settings.localOnnxConfig },
     openAIConfig: { ...settings.openAIConfig }
   };
@@ -44,6 +47,7 @@ function getStorageArea(): chrome.storage.StorageArea | null {
 
 export function isEngineType(value: unknown): value is EngineType {
   return (
+    value === 'browser-onnx' ||
     value === 'local-onnx' ||
     value === 'local-rule' ||
     value === 'openai-compatible' ||
@@ -104,9 +108,16 @@ function clampTimeout(value: unknown): number {
   return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(numeric)));
 }
 
+function clampBrowserOnnxTimeout(value: unknown): number {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(numeric)) return DEFAULT_BROWSER_ONNX_TIMEOUT_MS;
+  return Math.min(MAX_BROWSER_ONNX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, Math.round(numeric)));
+}
+
 /** Validates and fills defaults for anything read from chrome.storage. */
 export function normalizeSettings(raw: unknown): ExtensionSettings {
   const input = isRecord(raw) ? raw : {};
+  const browserOnnx = isRecord(input.browserOnnxConfig) ? input.browserOnnxConfig : {};
   const localOnnx = isRecord(input.localOnnxConfig) ? input.localOnnxConfig : {};
   const openAI = isRecord(input.openAIConfig) ? input.openAIConfig : {};
 
@@ -156,6 +167,13 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
         : DEFAULT_SETTINGS.keyboardNavigation,
     wpm: clampWpm(input.wpm ?? DEFAULT_SETTINGS.wpm),
     disabledHosts: normalizeDisabledHosts(input.disabledHosts),
+    browserOnnxConfig: {
+      levelMode: isOnnxLevelMode(browserOnnx.levelMode)
+        ? browserOnnx.levelMode
+        : DEFAULT_SETTINGS.browserOnnxConfig.levelMode,
+      lang: isOnnxLang(browserOnnx.lang) ? browserOnnx.lang : DEFAULT_SETTINGS.browserOnnxConfig.lang,
+      timeoutMs: clampBrowserOnnxTimeout(browserOnnx.timeoutMs)
+    },
     localOnnxConfig: {
       baseUrl: onnxBaseUrl,
       levelMode: isOnnxLevelMode(localOnnx.levelMode)
@@ -215,6 +233,10 @@ async function performSaveSettings(
   const updated = normalizeSettings({
     ...current,
     ...patch,
+    browserOnnxConfig: {
+      ...current.browserOnnxConfig,
+      ...(patch.browserOnnxConfig ?? {})
+    },
     localOnnxConfig: {
       ...current.localOnnxConfig,
       ...(patch.localOnnxConfig ?? {})

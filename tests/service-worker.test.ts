@@ -2,7 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/chunker/types';
 
 let messageListener: ((message: unknown, sender: any, sendResponse: (r: unknown) => void) => unknown) | null = null;
+let storageChangeListener: ((changes: any, areaName: string) => void) | null = null;
 let storedSettings: unknown = null;
+let offscreenOpen = false;
+let offscreenCreateCalls: any[] = [];
+let offscreenCloseCount = 0;
+let sentRuntimeMessages: any[] = [];
+let offscreenMessageHandler: ((msg: any) => any) | null = null;
+let cacheStore = new Map<string, Map<string, Response>>();
 
 function completionResponse(content: string): Response {
   return new Response(JSON.stringify({ choices: [{ message: { content } }] }), {
@@ -32,6 +39,13 @@ function invokeOnnxHealth(baseUrl?: unknown, sender: any = {}) {
   });
 }
 
+function invokeBrowserOnnx(type: string, extra: Record<string, unknown> = {}, sender: any = {}) {
+  return new Promise<any>((resolve) => {
+    const keepOpen = messageListener?.({ type, ...extra }, sender, resolve);
+    expect(keepOpen).toBe(true);
+  });
+}
+
 beforeEach(async () => {
   storedSettings = {
     ...structuredClone(DEFAULT_SETTINGS),
@@ -43,15 +57,82 @@ beforeEach(async () => {
     }
   };
   messageListener = null;
+  storageChangeListener = null;
+  offscreenOpen = false;
+  offscreenCreateCalls = [];
+  offscreenCloseCount = 0;
+  sentRuntimeMessages = [];
+  offscreenMessageHandler = (msg: any) => {
+    if (msg.type === 'chunk-reader:offscreen-init') {
+      return { ok: true, state: { phase: 'ready', progress: 100, cached: true, loadMs: 420 } };
+    }
+    if (msg.type === 'chunk-reader:offscreen-chunk') {
+      return {
+        ok: true,
+        data: {
+          lang: 'en',
+          level_mode: msg.request.level_mode,
+          mode: `dp:${msg.request.granularity}`,
+          latency_ms: 25,
+          chunks: [{ text: msg.request.text, startOffset: 0, endOffset: msg.request.text.length, wordCount: 2, endLevel: 2 }]
+        }
+      };
+    }
+    return { ok: true };
+  };
+  cacheStore = new Map();
+  (globalThis as any).caches = {
+    open: async (name: string) => {
+      let bucket = cacheStore.get(name);
+      if (!bucket) {
+        bucket = new Map();
+        cacheStore.set(name, bucket);
+      }
+      return {
+        match: async (url: string) => bucket!.get(url),
+        put: async (url: string, resp: Response) => {
+          bucket!.set(url, resp);
+        }
+      };
+    },
+    delete: async (name: string) => cacheStore.delete(name)
+  };
   (globalThis as any).chrome = {
     runtime: {
       lastError: undefined,
+      getURL: (path: string) => `chrome-extension://test-id/${path}`,
+      getContexts: async () => (offscreenOpen ? [{ contextType: 'OFFSCREEN_DOCUMENT' }] : []),
+      sendMessage: (msg: any, cb?: (resp: unknown) => void) => {
+        sentRuntimeMessages.push(msg);
+        if (msg?.target === 'offscreen') {
+          const resp = offscreenMessageHandler ? offscreenMessageHandler(msg) : { ok: true };
+          cb?.(resp);
+          return;
+        }
+        cb?.(undefined);
+      },
       onInstalled: { addListener: () => {} },
       onStartup: { addListener: () => {} },
       onMessage: { addListener: (fn: any) => { messageListener = fn; } }
     },
+    offscreen: {
+      Reason: { WORKERS: 'WORKERS' },
+      hasDocument: async () => offscreenOpen,
+      createDocument: async (opts: any) => {
+        offscreenCreateCalls.push(opts);
+        offscreenOpen = true;
+      },
+      closeDocument: async () => {
+        offscreenCloseCount += 1;
+        offscreenOpen = false;
+      }
+    },
     storage: {
-      onChanged: { addListener: () => {} },
+      onChanged: {
+        addListener: (fn: any) => {
+          storageChangeListener = fn;
+        }
+      },
       local: {
         get: (_key: string, callback: (items: any) => void) => {
           callback({ settings: storedSettings });
@@ -213,5 +294,92 @@ describe('service worker local ONNX handlers', () => {
     const contentResp = await invokeOnnxHealth('http://localhost:9999', { tab: { id: 1 } });
     expect(contentResp.ok).toBe(true);
     expect((fetchMock.mock.calls[1] as [string])[0]).toBe('http://127.0.0.1:8765/health');
+  });
+});
+
+describe('service worker Browser ONNX offscreen lifecycle', () => {
+  it('starts offscreen document, runs chunk inference, and closes document immediately on stop', async () => {
+    const startResp = await invokeBrowserOnnx('chunk-reader:browser-onnx-start');
+    expect(startResp.ok).toBe(true);
+    expect(startResp.state.phase).toBe('ready');
+    expect(offscreenCreateCalls).toHaveLength(1);
+    expect(offscreenCreateCalls[0]).toMatchObject({
+      url: 'src/offscreen/offscreen.html',
+      reasons: ['WORKERS']
+    });
+    expect(offscreenOpen).toBe(true);
+
+    const chunkResp = await invokeBrowserOnnx(
+      'chunk-reader:browser-onnx-chunk',
+      {
+        request: {
+          text: 'Hello world',
+          lang: 'auto',
+          level_mode: 'auto',
+          granularity: 'standard'
+        }
+      },
+      { tab: { id: 1 } }
+    );
+    expect(chunkResp.ok).toBe(true);
+    expect(chunkResp.data.chunks[0].text).toBe('Hello world');
+
+    const stopResp = await invokeBrowserOnnx('chunk-reader:browser-onnx-stop');
+    expect(stopResp.ok).toBe(true);
+    expect(stopResp.state.phase).toBe('stopped');
+    expect(offscreenCloseCount).toBe(1);
+    expect(offscreenOpen).toBe(false);
+  });
+
+  it('starts offscreen on storage switch to browser-onnx and closes it when switched away or disabled', async () => {
+    expect(storageChangeListener).not.toBeNull();
+
+    storageChangeListener!(
+      { settings: { newValue: { ...structuredClone(DEFAULT_SETTINGS), enabled: true, engine: 'browser-onnx' } } },
+      'local'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(offscreenOpen).toBe(true);
+    expect(offscreenCreateCalls).toHaveLength(1);
+
+    storageChangeListener!(
+      { settings: { newValue: { ...structuredClone(DEFAULT_SETTINGS), enabled: true, engine: 'local-rule' } } },
+      'local'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(offscreenOpen).toBe(false);
+    expect(offscreenCloseCount).toBe(1);
+
+    storageChangeListener!(
+      { settings: { newValue: { ...structuredClone(DEFAULT_SETTINGS), enabled: true, engine: 'browser-onnx' } } },
+      'local'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(offscreenOpen).toBe(true);
+
+    storageChangeListener!(
+      { settings: { newValue: { ...structuredClone(DEFAULT_SETTINGS), enabled: false, engine: 'browser-onnx' } } },
+      'local'
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(offscreenOpen).toBe(false);
+    expect(offscreenCloseCount).toBe(2);
+  });
+
+  it('closes offscreen and deletes chunk-reader-onnx-v3 on clear-cache', async () => {
+    await invokeBrowserOnnx('chunk-reader:browser-onnx-start');
+    const cache = await caches.open('chunk-reader-onnx-v3');
+    await cache.put(
+      'https://huggingface.co/duzui9039/multilingual-idea-unit-chunker/resolve/main/v3/minilm_v3_pruned45k/model_int8.onnx',
+      new Response(new Uint8Array([1, 2, 3]))
+    );
+    expect(cacheStore.has('chunk-reader-onnx-v3')).toBe(true);
+
+    const cleared = await invokeBrowserOnnx('chunk-reader:browser-onnx-clear-cache');
+    expect(cleared.ok).toBe(true);
+    expect(cleared.state.phase).toBe('stopped');
+    expect(cleared.state.cached).toBe(false);
+    expect(offscreenOpen).toBe(false);
+    expect(cacheStore.has('chunk-reader-onnx-v3')).toBe(false);
   });
 });

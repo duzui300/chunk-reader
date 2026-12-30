@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IChunkerEngine } from '../src/chunker/base';
+import { BrowserOnnxChunker } from '../src/chunker/engines/browser-onnx-chunker';
 import {
   buildLocalOnnxUrl,
   LocalOnnxChunker,
@@ -1093,5 +1094,78 @@ describe('Multilingual readable block detection', () => {
       '오늘 날씨가 정말 좋아서 공원에서 산책했어요.',
       "L'été dernier, François a visité Montréal avec sa famille."
     ]);
+  });
+});
+
+describe('BrowserOnnxChunker', () => {
+  it('chunks via transport, caches LRU entries, deduplicates in-flight requests, caps at 12k chars, and falls back via registry', async () => {
+    const requests: OnnxChunkRequest[] = [];
+    const transport: OnnxChunkTransport = async (req) => {
+      requests.push(req);
+      return {
+        lang: 'en',
+        level_mode: req.level_mode,
+        mode: `dp:${req.granularity}`,
+        latency_ms: 22,
+        chunks: [
+          { text: 'The quick brown fox', startOffset: 0, endOffset: 19, wordCount: 4, endLevel: 1 },
+          { text: 'jumps over the lazy dog.', startOffset: 20, endOffset: 44, wordCount: 5, endLevel: 2 }
+        ]
+      };
+    };
+
+    const chunker = new BrowserOnnxChunker(
+      { levelMode: 'auto', lang: 'auto', timeoutMs: 120000 },
+      transport
+    );
+    const text = 'The quick brown fox jumps over the lazy dog.';
+    const [first, second] = await Promise.all([
+      chunker.chunk(text, { granularity: 'standard' }),
+      chunker.chunk(text, { granularity: 'standard' })
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(first).toEqual(second);
+    expect(first.map((c) => c.text)).toEqual([
+      'The quick brown fox',
+      'jumps over the lazy dog.'
+    ]);
+
+    const third = await chunker.chunk(text, { granularity: 'standard' });
+    expect(requests).toHaveLength(1);
+    expect(third).toEqual(first);
+
+    await expect(
+      chunker.chunk('a'.repeat(12001), { granularity: 'standard' })
+    ).rejects.toThrow(/12000/);
+
+    const registry = createDefaultRegistry(
+      { ...structuredClone(DEFAULT_SETTINGS), engine: 'browser-onnx' },
+      undefined,
+      undefined,
+      async () => {
+        throw new Error('WASM init failed');
+      }
+    );
+    const fallbackResult = await registry.chunk(text, { granularity: 'standard' });
+    expect(fallbackResult.engineId).toBe('local-rule');
+    expect(fallbackResult.fallbackFrom).toBe('browser-onnx');
+    expect(fallbackResult.error).toContain('WASM init failed');
+  });
+
+  it('normalizes browserOnnxConfig settings cleanly', () => {
+    const normalized = normalizeSettings({
+      engine: 'browser-onnx',
+      browserOnnxConfig: {
+        levelMode: 'fine',
+        lang: 'zh',
+        timeoutMs: 90000
+      }
+    });
+    expect(normalized.engine).toBe('browser-onnx');
+    expect(normalized.browserOnnxConfig).toEqual({
+      levelMode: 'fine',
+      lang: 'zh',
+      timeoutMs: 90000
+    });
   });
 });

@@ -52,23 +52,35 @@
       </div>
 
       <div id="onnx-bar" class="site-bar onnx-bar">
-        <div class="site-info">
-          <span id="onnx-dot" class="site-dot onnx-dot" aria-hidden="true"></span>
-          <span id="onnx-bar-label" class="site-label">ONNX paused (Local rules)</span>
+        <div class="onnx-bar-row">
+          <div class="site-info">
+            <span id="onnx-dot" class="site-dot onnx-dot" aria-hidden="true"></span>
+            <span id="onnx-bar-label" class="site-label">ONNX stopped (0 MB RAM)</span>
+          </div>
+          <button id="toggle-onnx" type="button" class="site-btn onnx-toggle-btn" aria-pressed="false">
+            Start ONNX
+          </button>
         </div>
-        <button id="toggle-onnx" type="button" class="site-btn onnx-toggle-btn" aria-pressed="false">
-          Enable ONNX
-        </button>
+        <div id="onnx-bar-progress" class="onnx-progress" hidden>
+          <div id="onnx-bar-progress-fill" class="onnx-progress-fill"></div>
+        </div>
       </div>
 
       <section class="card">
         <h2>Chunking engine</h2>
         <div class="engine-list">
           <label class="engine-option">
+            <input type="radio" name="engine" value="browser-onnx" />
+            <span class="engine-body">
+              <span class="engine-title">Built-in ONNX Model (Browser) <span class="tag tag-accent">Zero Setup · 9 Langs</span></span>
+              <span class="engine-desc">39 MB INT8 cached in browser, runs via WebAssembly, frees 100% RAM when stopped.</span>
+            </span>
+          </label>
+          <label class="engine-option">
             <input type="radio" name="engine" value="local-onnx" />
             <span class="engine-body">
-              <span class="engine-title">Local Chunk Model (ONNX) <span class="tag">9 Langs</span></span>
-              <span class="engine-desc">Local 9-language neural model (S/M/L DP) with automatic offline fallback.</span>
+              <span class="engine-title">Local ONNX Server (HTTP) <span class="tag">Fastest CPU</span></span>
+              <span class="engine-desc">Optional companion loopback server (127.0.0.1:8765) with offline fallback.</span>
             </span>
           </label>
           <label class="engine-option">
@@ -92,6 +104,40 @@
               <span class="engine-desc">Dependency-parse engine slot reserved for a future release.</span>
             </span>
           </label>
+        </div>
+
+        <div id="browser-onnx-panel" class="engine-panel" hidden>
+          <label class="field">
+            <span class="field-label">Level mode</span>
+            <select id="browser-onnx-level-mode">
+              <option value="auto">Auto (S/M/L Neural DP)</option>
+              <option value="fine">Fine (1+2)</option>
+              <option value="coarse">Coarse (2 only)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Language</span>
+            <select id="browser-onnx-lang">
+              <option value="auto">Auto Detect</option>
+              <option value="en">English (en)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+              <option value="ja">Japanese (ja)</option>
+              <option value="ko">Korean (ko)</option>
+              <option value="de">German (de)</option>
+              <option value="zh">Chinese (zh)</option>
+              <option value="it">Italian (it)</option>
+              <option value="pt">Portuguese (pt)</option>
+            </select>
+          </label>
+          <p class="hint">
+            Downloads the 39.4 MB pruned INT8 model once and caches it locally in the browser
+            (<code>chunk-reader-onnx-v3</code>). Stopping ONNX closes the offscreen WASM runtime and releases all model RAM immediately.
+          </p>
+          <p id="browser-onnx-status" class="test-result" role="status" aria-live="polite"></p>
+          <button id="clear-browser-onnx-cache" type="button" class="button secondary">
+            Clear Model Cache
+          </button>
         </div>
 
         <div id="onnx-panel" class="engine-panel" hidden>

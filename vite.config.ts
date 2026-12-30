@@ -6,15 +6,21 @@ import { defineConfig, type Plugin } from 'vite';
 
 const rootDir = fileURLToPath(new URL('.', import.meta.url));
 const distDir = resolve(rootDir, 'dist');
+const ORT_WASM_FILES = [
+  'ort-wasm-simd-threaded.wasm',
+  'ort-wasm-simd-threaded.mjs'
+] as const;
 
 /**
  * Content scripts in Manifest V3 are classic scripts, so they cannot contain
  * static `import` statements. Vite's multi-entry build would hoist shared
  * modules into separate chunks, which would break content.js. We therefore
- * bundle content/background with esbuild (IIFE) and let Vite own the popup.
+ * bundle content/background with esbuild (IIFE) and let Vite own extension pages.
  */
 async function bundleExtensionScripts(): Promise<void> {
   mkdirSync(distDir, { recursive: true });
+  const ortDistDir = resolve(distDir, 'ort');
+  mkdirSync(ortDistDir, { recursive: true });
 
   await Promise.all([
     esbuild({
@@ -22,7 +28,7 @@ async function bundleExtensionScripts(): Promise<void> {
       outfile: resolve(distDir, 'content.js'),
       bundle: true,
       format: 'iife',
-      target: 'chrome105',
+      target: 'chrome109',
       minify: true,
       sourcemap: false,
       logLevel: 'silent'
@@ -32,7 +38,7 @@ async function bundleExtensionScripts(): Promise<void> {
       outfile: resolve(distDir, 'service-worker.js'),
       bundle: true,
       format: 'iife',
-      target: 'chrome105',
+      target: 'chrome109',
       minify: true,
       sourcemap: false,
       logLevel: 'silent'
@@ -41,6 +47,11 @@ async function bundleExtensionScripts(): Promise<void> {
 
   copyFileSync(resolve(rootDir, 'manifest.json'), resolve(distDir, 'manifest.json'));
   copyFileSync(resolve(rootDir, 'src/content/content.css'), resolve(distDir, 'content.css'));
+
+  const ortSourceDir = resolve(rootDir, 'node_modules/onnxruntime-web/dist');
+  for (const file of ORT_WASM_FILES) {
+    copyFileSync(resolve(ortSourceDir, file), resolve(ortDistDir, file));
+  }
 }
 
 function collectSourceFiles(directory: string): string[] {
@@ -75,16 +86,28 @@ function extensionBundlerPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  resolve:
+    command === 'build'
+      ? {
+          alias: {
+            'onnxruntime-web/wasm': resolve(
+              rootDir,
+              'node_modules/onnxruntime-web/dist/ort.wasm.min.mjs'
+            )
+          }
+        }
+      : undefined,
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    target: 'chrome105',
+    target: 'chrome109',
     rollupOptions: {
       input: {
-        popup: resolve(rootDir, 'src/popup/popup.html')
+        popup: resolve(rootDir, 'src/popup/popup.html'),
+        offscreen: resolve(rootDir, 'src/offscreen/offscreen.html')
       }
     }
   },
   plugins: [extensionBundlerPlugin()]
-});
+}));

@@ -551,18 +551,18 @@ describe('content harness', () => {
     expect(rendererInstances[0].renders.at(-1).active[0]).toMatchObject({ startOffset: 0, endOffset: 20 });
   });
 
-  it('toggles Local ONNX on and pauses back to local-rule with immediate rechunking', async () => {
+  it('toggles built-in Browser ONNX on and stops back to local-rule with immediate rechunking', async () => {
     const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
     state.blocks = [b0];
 
     const enginesUsed: string[] = [];
     state.chunkHandler = async (_text: string, _options: any, engineId?: string) => {
       enginesUsed.push(engineId ?? 'unknown');
-      if (engineId === 'local-onnx') {
+      if (engineId === 'browser-onnx') {
         return {
           chunks: chunks(['Block zero text', 0, 15], ['long enough', 16, 27]),
-          engineId: 'local-onnx',
-          engineName: 'Local Chunk Model (ONNX)'
+          engineId: 'browser-onnx',
+          engineName: 'Browser ONNX (Built-in)'
         };
       }
       return {
@@ -583,10 +583,10 @@ describe('content harness', () => {
     widgetInstances[0].callbacks.onToggleOnnx();
     await flush();
 
-    expect(state.savedPatches.at(-1)).toEqual({ engine: 'local-onnx' });
+    expect(state.savedPatches.at(-1)).toEqual({ engine: 'browser-onnx' });
     expect(widgetInstances[0].state.engineLabel).toBe('ONNX');
     expect(widgetInstances[0].state.onnxActive).toBe(true);
-    expect(enginesUsed).toEqual(['local-rule', 'local-onnx']);
+    expect(enginesUsed).toEqual(['local-rule', 'browser-onnx']);
     expect(rendererInstances[0].renders.at(-1).active[0]).toMatchObject({ startOffset: 0, endOffset: 15 });
 
     widgetInstances[0].callbacks.onToggleOnnx();
@@ -595,11 +595,11 @@ describe('content harness', () => {
     expect(state.savedPatches.at(-1)).toEqual({ engine: 'local-rule' });
     expect(widgetInstances[0].state.engineLabel).toBe('Local');
     expect(widgetInstances[0].state.onnxActive).toBe(false);
-    expect(enginesUsed).toEqual(['local-rule', 'local-onnx', 'local-rule']);
+    expect(enginesUsed).toEqual(['local-rule', 'browser-onnx', 'local-rule']);
     expect(rendererInstances[0].renders.at(-1).active[0]).toMatchObject({ startOffset: 0, endOffset: 10 });
   });
 
-  it('restores openai-compatible when pausing ONNX after enabling it from Custom AI', async () => {
+  it('restores openai-compatible when stopping ONNX after enabling it from Custom AI', async () => {
     const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
     state.blocks = [b0];
     state.settings = { ...structuredClone(DEFAULT_SETTINGS), engine: 'openai-compatible' };
@@ -610,7 +610,7 @@ describe('content harness', () => {
       return {
         chunks: chunks(['Block zero', 0, 10]),
         engineId: engineId ?? 'local-rule',
-        engineName: engineId === 'local-onnx' ? 'Local Chunk Model (ONNX)' : 'OpenAI-Compatible AI'
+        engineName: engineId === 'browser-onnx' ? 'Browser ONNX (Built-in)' : 'OpenAI-Compatible AI'
       };
     };
 
@@ -623,7 +623,7 @@ describe('content harness', () => {
 
     widgetInstances[0].callbacks.onToggleOnnx();
     await flush();
-    expect(state.savedPatches.at(-1)).toEqual({ engine: 'local-onnx' });
+    expect(state.savedPatches.at(-1)).toEqual({ engine: 'browser-onnx' });
     expect(widgetInstances[0].state.onnxActive).toBe(true);
 
     widgetInstances[0].callbacks.onToggleOnnx();
@@ -631,7 +631,60 @@ describe('content harness', () => {
     expect(state.savedPatches.at(-1)).toEqual({ engine: 'openai-compatible' });
     expect(widgetInstances[0].state.engineLabel).toBe('AI');
     expect(widgetInstances[0].state.onnxActive).toBe(false);
-    expect(enginesUsed).toEqual(['openai-compatible', 'local-onnx', 'openai-compatible']);
+    expect(enginesUsed).toEqual(['openai-compatible', 'browser-onnx', 'openai-compatible']);
+  });
+
+  it('displays Browser ONNX download/loading state on the pill and rechunks once ready', async () => {
+    const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
+    state.blocks = [b0];
+    state.settings = { ...structuredClone(DEFAULT_SETTINGS), engine: 'browser-onnx' };
+
+    const runtimeListeners: Array<(msg: unknown) => void> = [];
+    (globalThis as any).chrome = {
+      runtime: {
+        id: 'test-ext',
+        lastError: undefined,
+        sendMessage: (_msg: unknown, cb?: (r: unknown) => void) => cb?.(undefined),
+        onMessage: { addListener: (fn: any) => runtimeListeners.push(fn) }
+      }
+    };
+
+    let calls = 0;
+    state.chunkHandler = async () => {
+      calls += 1;
+      return {
+        chunks: chunks(['Block zero', 0, 10]),
+        engineId: 'browser-onnx',
+        engineName: 'Browser ONNX (Built-in)'
+      };
+    };
+
+    await loadContent();
+    state.keydownHandlers[0](keyEvent('ArrowRight'));
+    await flush();
+    expect(calls).toBe(1);
+
+    runtimeListeners[0]({
+      type: 'chunk-reader:browser-onnx-state',
+      state: { phase: 'downloading', progress: 52 }
+    });
+    expect(widgetInstances[0].state.engineLabel).toBe('52%');
+    expect(widgetInstances[0].state.engineTone).toBe('warn');
+
+    runtimeListeners[0]({
+      type: 'chunk-reader:browser-onnx-state',
+      state: { phase: 'loading' }
+    });
+    expect(widgetInstances[0].state.engineLabel).toBe('Loading');
+
+    runtimeListeners[0]({
+      type: 'chunk-reader:browser-onnx-state',
+      state: { phase: 'ready', progress: 100, cached: true }
+    });
+    await flush();
+    expect(widgetInstances[0].state.engineLabel).toBe('ONNX');
+    expect(widgetInstances[0].state.engineTone).toBe('ok');
+    expect(calls).toBe(2);
   });
 
   it('pauses ONNX cleanly back to local-rule even when ONNX is in Fallback warning state', async () => {

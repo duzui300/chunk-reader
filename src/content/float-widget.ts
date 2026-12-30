@@ -508,7 +508,7 @@ export class FloatWidget {
       this.engineElement.setAttribute('title', tooltip);
       this.engineElement.setAttribute(
         'aria-label',
-        detail ?? (this.state.onnxActive ? 'Pause Local ONNX model' : 'Enable Local ONNX model')
+        detail ?? (this.state.onnxActive ? 'Stop ONNX model' : 'Start built-in ONNX model')
       );
       if (options?.disabled !== undefined) {
         this.engineElement.disabled = options.disabled;
@@ -577,8 +577,8 @@ export class FloatWidget {
 
     const engine = createButton(
       'engine',
-      'Toggle Local ONNX model',
-      'Click to enable Local ONNX model'
+      'Toggle ONNX model',
+      'Click to start built-in ONNX model'
     );
     const dot = createElement('span', 'dot');
     const engineLabel = createElement('span', 'engine-label', 'Local');

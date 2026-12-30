@@ -9,10 +9,23 @@ export interface TextChunk {
 }
 
 export type Granularity = 'short' | 'standard' | 'long';
-export type EngineType = 'local-onnx' | 'local-rule' | 'openai-compatible' | 'spacy';
+export type EngineType = 'browser-onnx' | 'local-onnx' | 'local-rule' | 'openai-compatible' | 'spacy';
 export type HighlightStyle = 'background' | 'underline';
 export type OnnxLevelMode = 'auto' | 'fine' | 'coarse';
 export type ResolvedOnnxLevelMode = OnnxLevelMode;
+export type BrowserOnnxPhase = 'stopped' | 'downloading' | 'loading' | 'ready' | 'error';
+
+export interface BrowserOnnxRuntimeState {
+  phase: BrowserOnnxPhase;
+  progress?: number;
+  loadedBytes?: number;
+  totalBytes?: number;
+  detail?: string;
+  cached?: boolean;
+  loadMs?: number;
+  model?: string;
+}
+
 export type OnnxLang =
   | 'auto'
   | 'en'
@@ -40,6 +53,12 @@ export const ONNX_LANGUAGES: readonly OnnxLang[] = [
 
 export interface ChunkOptions {
   granularity: Granularity;
+}
+
+export interface BrowserOnnxConfig {
+  levelMode: OnnxLevelMode;
+  lang: OnnxLang;
+  timeoutMs: number;
 }
 
 export interface LocalOnnxConfig {
@@ -71,6 +90,7 @@ export interface ExtensionSettings {
   wpm: number;
   keyboardNavigation: boolean;
   disabledHosts: string[];
+  browserOnnxConfig: BrowserOnnxConfig;
   localOnnxConfig: LocalOnnxConfig;
   openAIConfig: OpenAIConfig;
 }
@@ -97,6 +117,11 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   wpm: 250,
   keyboardNavigation: true,
   disabledHosts: [],
+  browserOnnxConfig: {
+    levelMode: 'auto',
+    lang: 'auto',
+    timeoutMs: 120000
+  },
   localOnnxConfig: {
     baseUrl: 'http://127.0.0.1:8765',
     levelMode: 'auto',

@@ -5,6 +5,8 @@ import type {
 import { OpenAICompatibleChunker } from '../chunker/engines/openai-compatible-chunker';
 import {
   clampWpm,
+  type BrowserOnnxConfig,
+  type BrowserOnnxRuntimeState,
   type ExtensionSettings,
   type LocalOnnxConfig,
   type OpenAIConfig
@@ -39,6 +41,8 @@ const toggleSiteButton = byId<HTMLButtonElement>('toggle-site');
 const onnxBar = byId<HTMLDivElement>('onnx-bar');
 const onnxBarLabel = byId<HTMLSpanElement>('onnx-bar-label');
 const toggleOnnxButton = byId<HTMLButtonElement>('toggle-onnx');
+const onnxBarProgress = byId<HTMLDivElement>('onnx-bar-progress');
+const onnxBarProgressFill = byId<HTMLDivElement>('onnx-bar-progress-fill');
 const engineInputs = [
   ...document.querySelectorAll<HTMLInputElement>('input[name="engine"]')
 ];
@@ -48,6 +52,11 @@ const granularityInputs = [
 const highlightStyleInputs = [
   ...document.querySelectorAll<HTMLInputElement>('input[name="highlight-style"]')
 ];
+const browserOnnxPanel = byId<HTMLDivElement>('browser-onnx-panel');
+const browserOnnxLevelModeSelect = byId<HTMLSelectElement>('browser-onnx-level-mode');
+const browserOnnxLangSelect = byId<HTMLSelectElement>('browser-onnx-lang');
+const browserOnnxStatus = byId<HTMLParagraphElement>('browser-onnx-status');
+const clearBrowserOnnxCacheButton = byId<HTMLButtonElement>('clear-browser-onnx-cache');
 const onnxPanel = byId<HTMLDivElement>('onnx-panel');
 const onnxBaseUrlInput = byId<HTMLInputElement>('onnx-base-url');
 const onnxLevelModeSelect = byId<HTMLSelectElement>('onnx-level-mode');
@@ -74,12 +83,19 @@ const saveState = byId<HTMLSpanElement>('save-state');
 
 let settings: ExtensionSettings;
 let previousNonOnnxEngine: 'local-rule' | 'openai-compatible' = 'local-rule';
+let preferredOnnxEngine: 'browser-onnx' | 'local-onnx' = 'browser-onnx';
+let browserOnnxState: BrowserOnnxRuntimeState = { phase: 'stopped' };
 let activeHostname: string | null = null;
 let pendingPatch: Partial<ExtensionSettings> = {};
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let saveRevision = 0;
 let testInProgress = false;
 let onnxTestInProgress = false;
+let clearCacheInProgress = false;
+
+function isOnnxEngine(engine: ExtensionSettings['engine']): engine is 'browser-onnx' | 'local-onnx' {
+  return engine === 'browser-onnx' || engine === 'local-onnx';
+}
 
 function setSaveState(text: string): void {
   saveState.textContent = text;
@@ -93,6 +109,26 @@ function setTestResult(message: string, tone: TestTone): void {
 function setOnnxTestResult(message: string, tone: TestTone): void {
   onnxTestResult.textContent = message;
   onnxTestResult.dataset.tone = tone;
+}
+
+function setBrowserOnnxStatus(message: string, tone: TestTone): void {
+  browserOnnxStatus.textContent = message;
+  browserOnnxStatus.dataset.tone = tone;
+}
+
+function readBrowserOnnxConfig(): BrowserOnnxConfig {
+  const levelMode = isOnnxLevelMode(browserOnnxLevelModeSelect.value)
+    ? browserOnnxLevelModeSelect.value
+    : settings.browserOnnxConfig.levelMode;
+  const lang = isOnnxLang(browserOnnxLangSelect.value)
+    ? browserOnnxLangSelect.value
+    : settings.browserOnnxConfig.lang;
+
+  return {
+    levelMode,
+    lang,
+    timeoutMs: settings.browserOnnxConfig.timeoutMs
+  };
 }
 
 function readLocalOnnxConfig(): LocalOnnxConfig {
@@ -132,6 +168,7 @@ function selectedEngine(): string | undefined {
 
 function updateEnginePanel(): void {
   const engine = selectedEngine();
+  browserOnnxPanel.hidden = engine !== 'browser-onnx';
   onnxPanel.hidden = engine !== 'local-onnx';
   openAIPanel.hidden = engine !== 'openai-compatible';
 }
@@ -144,22 +181,96 @@ function renderSwatches(activeColor: string): void {
   }
 }
 
-function rememberNonOnnxEngine(engine: ExtensionSettings['engine']): void {
+function rememberEngineHistory(engine: ExtensionSettings['engine']): void {
   if (engine === 'local-rule' || engine === 'openai-compatible') {
     previousNonOnnxEngine = engine;
+  } else if (engine === 'browser-onnx' || engine === 'local-onnx') {
+    preferredOnnxEngine = engine;
+  }
+}
+
+function renderBrowserOnnxPanelStatus(): void {
+  const state = browserOnnxState;
+  if (state.phase === 'downloading') {
+    const pct = typeof state.progress === 'number' ? Math.round(state.progress) : 0;
+    setBrowserOnnxStatus(state.detail ?? `Downloading model ${pct}%…`, 'pending');
+    return;
+  }
+  if (state.phase === 'loading') {
+    setBrowserOnnxStatus(state.detail ?? 'Loading WASM model…', 'pending');
+    return;
+  }
+  if (state.phase === 'ready') {
+    const loadSuffix = typeof state.loadMs === 'number' ? ` (${state.loadMs} ms)` : '';
+    setBrowserOnnxStatus(`Ready in WebAssembly${loadSuffix}. Cached in browser.`, 'ok');
+    return;
+  }
+  if (state.phase === 'error') {
+    setBrowserOnnxStatus(state.detail ?? 'Browser ONNX failed to load. Using offline fallback.', 'error');
+    return;
+  }
+  if (state.cached === true) {
+    setBrowserOnnxStatus('Model cached in browser (39.4 MB). Stopped (0 MB RAM).', 'pending');
+  } else if (state.cached === false) {
+    setBrowserOnnxStatus('Not cached yet. First start downloads 39.4 MB once.', 'pending');
+  } else {
+    setBrowserOnnxStatus('Stopped (0 MB RAM). Click Start ONNX to load in browser.', 'pending');
   }
 }
 
 function renderOnnxBar(): void {
-  const isOnnx = settings.engine === 'local-onnx';
-  onnxBar.classList.toggle('is-active', isOnnx);
-  onnxBarLabel.textContent = isOnnx
-    ? 'Local ONNX model active'
-    : settings.engine === 'openai-compatible'
-      ? 'ONNX paused (Custom AI)'
-      : 'ONNX paused (Local rules)';
-  toggleOnnxButton.textContent = isOnnx ? 'Pause ONNX' : 'Enable ONNX';
-  toggleOnnxButton.setAttribute('aria-pressed', String(isOnnx));
+  const engine = settings.engine;
+  const activeOnnx = isOnnxEngine(engine);
+
+  let label: string;
+  let isActive = false;
+  let isBusy = false;
+  let isError = false;
+  let showProgress = false;
+  let progressPercent = 0;
+
+  if (engine === 'browser-onnx') {
+    if (!settings.enabled) {
+      label = 'ONNX stopped (0 MB RAM)';
+    } else if (browserOnnxState.phase === 'downloading') {
+      const pct = typeof browserOnnxState.progress === 'number' ? Math.round(browserOnnxState.progress) : 0;
+      label = `Downloading model ${pct}%`;
+      isBusy = true;
+      showProgress = true;
+      progressPercent = Math.max(4, Math.min(100, pct));
+    } else if (browserOnnxState.phase === 'loading') {
+      label = 'Loading WASM model…';
+      isBusy = true;
+      showProgress = true;
+      progressPercent = 100;
+    } else if (browserOnnxState.phase === 'error') {
+      label = 'Browser ONNX error (fallback)';
+      isError = true;
+    } else {
+      label = 'Browser ONNX active';
+      isActive = true;
+    }
+  } else if (engine === 'local-onnx') {
+    label = 'Local ONNX server active';
+    isActive = true;
+  } else if (engine === 'openai-compatible') {
+    label = 'ONNX stopped (Custom AI)';
+  } else {
+    label = 'ONNX stopped (0 MB RAM)';
+  }
+
+  onnxBar.classList.toggle('is-active', isActive);
+  onnxBar.classList.toggle('is-busy', isBusy);
+  onnxBar.classList.toggle('is-error', isError);
+  onnxBarLabel.textContent = label;
+  onnxBarProgress.hidden = !showProgress;
+  if (onnxBarProgressFill.style) {
+    onnxBarProgressFill.style.width = `${progressPercent}%`;
+  }
+  toggleOnnxButton.textContent = activeOnnx ? 'Stop ONNX' : 'Start ONNX';
+  toggleOnnxButton.setAttribute('aria-pressed', String(activeOnnx));
+
+  renderBrowserOnnxPanelStatus();
 }
 
 function renderSiteBar(): void {
@@ -176,7 +287,7 @@ function renderSiteBar(): void {
 }
 
 function hydrate(): void {
-  rememberNonOnnxEngine(settings.engine);
+  rememberEngineHistory(settings.engine);
   enabledInput.checked = settings.enabled;
 
   for (const input of engineInputs) input.checked = input.value === settings.engine;
@@ -184,6 +295,9 @@ function hydrate(): void {
   for (const input of highlightStyleInputs) {
     input.checked = input.value === settings.highlightStyle;
   }
+
+  browserOnnxLevelModeSelect.value = settings.browserOnnxConfig.levelMode;
+  browserOnnxLangSelect.value = settings.browserOnnxConfig.lang;
 
   if (document.activeElement !== onnxBaseUrlInput) {
     onnxBaseUrlInput.value = settings.localOnnxConfig.baseUrl;
@@ -217,6 +331,8 @@ function mergePatch(
   patch: Partial<ExtensionSettings>
 ): Partial<ExtensionSettings> {
   const merged: Partial<ExtensionSettings> = { ...current, ...patch };
+  const browserOnnxConfig = patch.browserOnnxConfig ?? current.browserOnnxConfig;
+  if (browserOnnxConfig) merged.browserOnnxConfig = browserOnnxConfig;
   const localOnnxConfig = patch.localOnnxConfig ?? current.localOnnxConfig;
   if (localOnnxConfig) merged.localOnnxConfig = localOnnxConfig;
   const openAIConfig = patch.openAIConfig ?? current.openAIConfig;
@@ -255,6 +371,69 @@ async function flushSave(): Promise<void> {
     if (revision !== saveRevision) return;
     setSaveState('Save failed');
     console.error('[Chunk Reader] Failed to save settings:', toErrorMessage(error));
+  }
+}
+
+function sendRuntimeMessage<T>(payload: Record<string, unknown>): Promise<T | null> {
+  return new Promise<T | null>((resolve) => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      resolve(null);
+      return;
+    }
+    try {
+      chrome.runtime.sendMessage(payload, (response: unknown) => {
+        if (chrome.runtime.lastError || !response || typeof response !== 'object') {
+          resolve(null);
+          return;
+        }
+        resolve(response as T);
+      });
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function refreshBrowserOnnxStatus(): Promise<void> {
+  const response = await sendRuntimeMessage<{
+    ok?: boolean;
+    state?: BrowserOnnxRuntimeState;
+  }>({ type: 'chunk-reader:browser-onnx-status' });
+  if (response?.state) {
+    browserOnnxState = response.state;
+    renderOnnxBar();
+  }
+}
+
+async function clearBrowserOnnxCache(): Promise<void> {
+  if (clearCacheInProgress) return;
+  clearCacheInProgress = true;
+  clearBrowserOnnxCacheButton.disabled = true;
+  setBrowserOnnxStatus('Clearing model cache…', 'pending');
+
+  try {
+    const response = await sendRuntimeMessage<{
+      ok?: boolean;
+      state?: BrowserOnnxRuntimeState;
+      error?: string;
+    }>({ type: 'chunk-reader:browser-onnx-clear-cache' });
+
+    if (response?.ok) {
+      browserOnnxState = response.state ?? { phase: 'stopped', cached: false };
+      if (settings.engine === 'browser-onnx') {
+        settings = { ...settings, engine: previousNonOnnxEngine };
+        for (const input of engineInputs) input.checked = input.value === settings.engine;
+        updateEnginePanel();
+        queueSave({ engine: settings.engine }, 0);
+      }
+      renderOnnxBar();
+      setBrowserOnnxStatus('Model cache cleared (0 MB RAM).', 'ok');
+    } else {
+      setBrowserOnnxStatus(response?.error ?? 'Failed to clear model cache.', 'error');
+    }
+  } finally {
+    clearCacheInProgress = false;
+    clearBrowserOnnxCacheButton.disabled = false;
   }
 }
 
@@ -395,7 +574,10 @@ async function detectActiveHostname(): Promise<string | null> {
 
 function bindEvents(): void {
   enabledInput.addEventListener('change', () => {
-    queueSave({ enabled: enabledInput.checked }, 0);
+    const enabled = enabledInput.checked;
+    settings = { ...settings, enabled };
+    renderOnnxBar();
+    queueSave({ enabled }, 0);
   });
 
   toggleSiteButton.addEventListener('click', () => {
@@ -410,24 +592,56 @@ function bindEvents(): void {
   });
 
   toggleOnnxButton.addEventListener('click', () => {
-    if (settings.engine !== 'local-onnx') {
-      rememberNonOnnxEngine(settings.engine);
+    const currentlyOnnx = isOnnxEngine(settings.engine);
+    if (isOnnxEngine(settings.engine)) {
+      preferredOnnxEngine = settings.engine;
+    } else {
+      rememberEngineHistory(settings.engine);
     }
-    const nextEngine = settings.engine === 'local-onnx' ? previousNonOnnxEngine : 'local-onnx';
+
+    const nextEngine = currentlyOnnx ? previousNonOnnxEngine : preferredOnnxEngine;
     settings = { ...settings, engine: nextEngine };
     for (const input of engineInputs) input.checked = input.value === nextEngine;
     updateEnginePanel();
-    renderOnnxBar();
-    queueSave({ engine: nextEngine }, 0);
+
+    if (nextEngine === 'browser-onnx') {
+      if (browserOnnxState.phase !== 'ready') {
+        browserOnnxState = {
+          phase: browserOnnxState.cached ? 'loading' : 'downloading',
+          progress: browserOnnxState.cached ? 100 : 0,
+          cached: browserOnnxState.cached
+        };
+      }
+      renderOnnxBar();
+      queueSave({ engine: nextEngine }, 0);
+      void sendRuntimeMessage({ type: 'chunk-reader:browser-onnx-start' });
+    } else {
+      if (currentlyOnnx && preferredOnnxEngine === 'browser-onnx') {
+        browserOnnxState = { phase: 'stopped', cached: browserOnnxState.cached };
+        void sendRuntimeMessage({ type: 'chunk-reader:browser-onnx-stop' });
+      }
+      renderOnnxBar();
+      queueSave({ engine: nextEngine }, 0);
+    }
   });
 
   for (const input of engineInputs) {
     input.addEventListener('change', () => {
       if (!input.checked) return;
       if (!isEngineType(input.value)) return;
-      rememberNonOnnxEngine(input.value);
+      const prevEngine = settings.engine;
+      rememberEngineHistory(input.value);
       settings = { ...settings, engine: input.value };
       updateEnginePanel();
+      if (input.value === 'browser-onnx' && browserOnnxState.phase !== 'ready') {
+        browserOnnxState = {
+          phase: browserOnnxState.cached ? 'loading' : 'downloading',
+          progress: browserOnnxState.cached ? 100 : 0,
+          cached: browserOnnxState.cached
+        };
+      } else if (prevEngine === 'browser-onnx' && input.value !== 'browser-onnx') {
+        browserOnnxState = { phase: 'stopped', cached: browserOnnxState.cached };
+      }
       renderOnnxBar();
       queueSave({ engine: input.value }, 0);
     });
@@ -448,6 +662,16 @@ function bindEvents(): void {
       queueSave({ highlightStyle: input.value }, 0);
     });
   }
+
+  const onBrowserOnnxSelectChange = (): void => {
+    queueSave({ browserOnnxConfig: readBrowserOnnxConfig() }, 0);
+  };
+  browserOnnxLevelModeSelect.addEventListener('change', onBrowserOnnxSelectChange);
+  browserOnnxLangSelect.addEventListener('change', onBrowserOnnxSelectChange);
+
+  clearBrowserOnnxCacheButton.addEventListener('click', () => {
+    void clearBrowserOnnxCache();
+  });
 
   const onOnnxConfigInput = (): void => {
     setOnnxTestResult('', 'pending');
@@ -530,12 +754,25 @@ async function init(): Promise<void> {
   bindEvents();
   setSaveState('Saved');
 
+  void refreshBrowserOnnxStatus();
+
   if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local' || !changes.settings) return;
       if (Object.keys(pendingPatch).length > 0 || saveTimer !== null) return;
       settings = normalizeSettings(changes.settings.newValue);
       hydrate();
+    });
+  }
+
+  if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((message: unknown) => {
+      if (!message || typeof message !== 'object') return;
+      const record = message as Record<string, unknown>;
+      if (record.type === 'chunk-reader:browser-onnx-state' && record.state && typeof record.state === 'object') {
+        browserOnnxState = record.state as BrowserOnnxRuntimeState;
+        renderOnnxBar();
+      }
     });
   }
 }
