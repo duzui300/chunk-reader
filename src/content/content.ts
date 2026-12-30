@@ -1,9 +1,15 @@
+import {
+  parseOnnxChunkResponse,
+  type OnnxChunkResponse,
+  type OnnxChunkTransport
+} from '../chunker/engines/local-onnx-chunker';
 import type { CompletionResponse, CompletionTransport } from '../chunker/engines/openai-transport';
 import { createDefaultRegistry, type ChunkerRegistry, type ChunkResult } from '../chunker/registry';
 import {
   clampWpm,
   type ExtensionSettings,
   type Granularity,
+  type LocalOnnxConfig,
   type OpenAIConfig,
   type TextChunk
 } from '../chunker/types';
@@ -66,6 +72,15 @@ function sameOpenAIConfig(left: OpenAIConfig, right: OpenAIConfig): boolean {
     left.apiKey === right.apiKey &&
     left.model === right.model &&
     (left.timeoutMs ?? DEFAULT_TIMEOUT_MS) === (right.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  );
+}
+
+function sameLocalOnnxConfig(left: LocalOnnxConfig, right: LocalOnnxConfig): boolean {
+  return (
+    left.baseUrl === right.baseUrl &&
+    left.levelMode === right.levelMode &&
+    left.lang === right.lang &&
+    left.timeoutMs === right.timeoutMs
   );
 }
 
@@ -165,6 +180,58 @@ function createBackgroundTransport(): CompletionTransport {
             }
             if (response.ok) resolve(response.content);
             else reject(new Error(response.error));
+          }
+        );
+      } catch (error) {
+        reject(new Error(toErrorMessage(error)));
+      }
+    });
+}
+
+function createBackgroundOnnxTransport(): OnnxChunkTransport {
+  return (request) =>
+    new Promise<OnnxChunkResponse>((resolve, reject) => {
+      if (typeof chrome === 'undefined' || !chrome.runtime?.id) {
+        reject(new Error('Extension runtime is unavailable'));
+        return;
+      }
+
+      try {
+        chrome.runtime.sendMessage(
+          {
+            type: 'chunk-reader:onnx-chunk',
+            request: {
+              text: request.text,
+              lang: request.lang,
+              level_mode: request.level_mode,
+              granularity: request.granularity
+            }
+          },
+          (response: unknown) => {
+            const runtimeError = chrome.runtime.lastError;
+            if (runtimeError) {
+              reject(new Error(runtimeError.message ?? 'Background ONNX request failed'));
+              return;
+            }
+            if (!response || typeof response !== 'object') {
+              reject(new Error('Invalid ONNX response from the background service worker'));
+              return;
+            }
+            const record = response as Record<string, unknown>;
+            if (record.ok === true) {
+              const parsed = parseOnnxChunkResponse(record.data);
+              if (!parsed) {
+                reject(new Error('Invalid ONNX chunk payload from the background service worker'));
+                return;
+              }
+              resolve(parsed);
+              return;
+            }
+            if (record.ok === false && typeof record.error === 'string') {
+              reject(new Error(record.error));
+              return;
+            }
+            reject(new Error('Invalid ONNX response from the background service worker'));
           }
         );
       } catch (error) {
@@ -429,7 +496,8 @@ class ChunkReaderContent {
 
     this.registry = createDefaultRegistry(
       sanitizeSettingsForRegistry(this.settings),
-      createBackgroundTransport()
+      createBackgroundTransport(),
+      createBackgroundOnnxTransport()
     );
 
     this.renderer = new ChunkHighlightRenderer();
@@ -575,17 +643,24 @@ class ChunkReaderContent {
       return;
     }
 
-    const configChanged = !sameOpenAIConfig(next.openAIConfig, previous.openAIConfig);
+    const openAIConfigChanged = !sameOpenAIConfig(next.openAIConfig, previous.openAIConfig);
+    const onnxConfigChanged = !sameLocalOnnxConfig(
+      next.localOnnxConfig,
+      previous.localOnnxConfig
+    );
     const engineChanged =
       next.engine !== previous.engine ||
-      (configChanged &&
-        (next.engine === 'openai-compatible' || previous.engine === 'openai-compatible'));
+      (openAIConfigChanged &&
+        (next.engine === 'openai-compatible' || previous.engine === 'openai-compatible')) ||
+      (onnxConfigChanged &&
+        (next.engine === 'local-onnx' || previous.engine === 'local-onnx'));
     const granularityChanged = next.granularity !== previous.granularity;
 
     if (engineChanged) {
       this.registry = createDefaultRegistry(
         sanitizeSettingsForRegistry(next),
-        createBackgroundTransport()
+        createBackgroundTransport(),
+        createBackgroundOnnxTransport()
       );
       this.chunkCache.clear();
       const presentation = this.enginePresentation();
@@ -636,6 +711,7 @@ class ChunkReaderContent {
   }
 
   private enginePresentation(): { label: string; tone: WidgetTone } {
+    if (this.settings.engine === 'local-onnx') return { label: 'ONNX', tone: 'ok' };
     if (this.settings.engine === 'openai-compatible') return { label: 'AI', tone: 'ok' };
     if (this.settings.engine === 'spacy') return { label: 'spaCy', tone: 'warn' };
     return { label: 'Local', tone: 'ok' };
@@ -768,6 +844,7 @@ class ChunkReaderContent {
     }
 
     const labels: Record<string, string> = {
+      'local-onnx': 'ONNX',
       'local-rule': 'Local',
       'openai-compatible': 'AI',
       spacy: 'spaCy'
@@ -833,7 +910,8 @@ class ChunkReaderContent {
     return {
       wordCount: chunk?.wordCount ?? 1,
       text: chunk?.text,
-      isBlockBoundary: active.index === active.chunks.length - 1
+      isBlockBoundary: active.index === active.chunks.length - 1,
+      endLevel: chunk?.endLevel
     };
   }
 

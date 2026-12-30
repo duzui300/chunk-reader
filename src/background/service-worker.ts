@@ -1,4 +1,11 @@
 import {
+  fetchLocalOnnxChunk,
+  fetchLocalOnnxHealth,
+  parseOnnxChunkRequest,
+  type OnnxChunkMessageResponse,
+  type OnnxHealthMessageResponse
+} from '../chunker/engines/local-onnx-chunker';
+import {
   fetchChatCompletion,
   parseChatCompletionRequest,
   parseProxyCompletionRequest,
@@ -11,6 +18,8 @@ import { getSettings } from '../utils/storage';
 const MESSAGE_TOGGLE = 'chunk-reader:toggle';
 const MESSAGE_STATE = 'chunk-reader:state';
 const MESSAGE_COMPLETION = 'chunk-reader:completion';
+const MESSAGE_ONNX_CHUNK = 'chunk-reader:onnx-chunk';
+const MESSAGE_ONNX_HEALTH = 'chunk-reader:onnx-health';
 const COMMAND_TOGGLE = 'toggle-chunk-reading';
 const BADGE_COLOR = '#7c6cf0';
 
@@ -61,7 +70,56 @@ chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) =>
     });
     return true;
   }
+
+  if (record.type === MESSAGE_ONNX_CHUNK) {
+    void handleOnnxChunk(record.request).then((response) => {
+      sendResponse(response);
+    });
+    return true;
+  }
+
+  if (record.type === MESSAGE_ONNX_HEALTH) {
+    void handleOnnxHealth(record.baseUrl, sender).then((response) => {
+      sendResponse(response);
+    });
+    return true;
+  }
 });
+
+async function handleOnnxChunk(request: unknown): Promise<OnnxChunkMessageResponse> {
+  const parsed = parseOnnxChunkRequest(request);
+  if (!parsed) {
+    return { ok: false, error: 'Invalid ONNX chunk request' };
+  }
+
+  try {
+    const settings = await getSettings();
+    const data = await fetchLocalOnnxChunk(settings.localOnnxConfig, parsed);
+    return { ok: true, data };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
+
+async function handleOnnxHealth(
+  requestedBaseUrl: unknown,
+  sender: chrome.runtime.MessageSender
+): Promise<OnnxHealthMessageResponse> {
+  try {
+    const settings = await getSettings();
+    const baseUrl =
+      !sender.tab && typeof requestedBaseUrl === 'string' && requestedBaseUrl.trim().length > 0
+        ? requestedBaseUrl.trim()
+        : settings.localOnnxConfig.baseUrl;
+    const { data, latencyMs } = await fetchLocalOnnxHealth(
+      baseUrl,
+      settings.localOnnxConfig.timeoutMs
+    );
+    return { ok: true, data, latencyMs };
+  } catch (error) {
+    return { ok: false, error: toErrorMessage(error) };
+  }
+}
 
 async function handleCompletion(
   request: unknown,

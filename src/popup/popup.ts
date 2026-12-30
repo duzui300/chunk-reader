@@ -1,7 +1,12 @@
+import type {
+  OnnxHealthMessageResponse,
+  OnnxHealthResponse
+} from '../chunker/engines/local-onnx-chunker';
 import { OpenAICompatibleChunker } from '../chunker/engines/openai-compatible-chunker';
 import {
   clampWpm,
   type ExtensionSettings,
+  type LocalOnnxConfig,
   type OpenAIConfig
 } from '../chunker/types';
 import { toErrorMessage } from '../chunker/utils/text';
@@ -12,6 +17,8 @@ import {
   isHexColor,
   isHighlightStyle,
   isHostDisabled,
+  isOnnxLang,
+  isOnnxLevelMode,
   normalizeHostname,
   normalizeSettings,
   saveSettings
@@ -38,6 +45,12 @@ const granularityInputs = [
 const highlightStyleInputs = [
   ...document.querySelectorAll<HTMLInputElement>('input[name="highlight-style"]')
 ];
+const onnxPanel = byId<HTMLDivElement>('onnx-panel');
+const onnxBaseUrlInput = byId<HTMLInputElement>('onnx-base-url');
+const onnxLevelModeSelect = byId<HTMLSelectElement>('onnx-level-mode');
+const onnxLangSelect = byId<HTMLSelectElement>('onnx-lang');
+const testOnnxButton = byId<HTMLButtonElement>('test-onnx-server');
+const onnxTestResult = byId<HTMLParagraphElement>('onnx-test-result');
 const openAIPanel = byId<HTMLDivElement>('openai-panel');
 const baseUrlInput = byId<HTMLInputElement>('base-url');
 const apiKeyInput = byId<HTMLInputElement>('api-key');
@@ -62,6 +75,7 @@ let pendingPatch: Partial<ExtensionSettings> = {};
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let saveRevision = 0;
 let testInProgress = false;
+let onnxTestInProgress = false;
 
 function setSaveState(text: string): void {
   saveState.textContent = text;
@@ -70,6 +84,27 @@ function setSaveState(text: string): void {
 function setTestResult(message: string, tone: TestTone): void {
   testResult.textContent = message;
   testResult.dataset.tone = tone;
+}
+
+function setOnnxTestResult(message: string, tone: TestTone): void {
+  onnxTestResult.textContent = message;
+  onnxTestResult.dataset.tone = tone;
+}
+
+function readLocalOnnxConfig(): LocalOnnxConfig {
+  const levelMode = isOnnxLevelMode(onnxLevelModeSelect.value)
+    ? onnxLevelModeSelect.value
+    : settings.localOnnxConfig.levelMode;
+  const lang = isOnnxLang(onnxLangSelect.value)
+    ? onnxLangSelect.value
+    : settings.localOnnxConfig.lang;
+
+  return {
+    baseUrl: onnxBaseUrlInput.value.trim(),
+    levelMode,
+    lang,
+    timeoutMs: settings.localOnnxConfig.timeoutMs
+  };
 }
 
 function readTimeoutMs(): number {
@@ -92,7 +127,9 @@ function selectedEngine(): string | undefined {
 }
 
 function updateEnginePanel(): void {
-  openAIPanel.hidden = selectedEngine() !== 'openai-compatible';
+  const engine = selectedEngine();
+  onnxPanel.hidden = engine !== 'local-onnx';
+  openAIPanel.hidden = engine !== 'openai-compatible';
 }
 
 function renderSwatches(activeColor: string): void {
@@ -125,6 +162,12 @@ function hydrate(): void {
     input.checked = input.value === settings.highlightStyle;
   }
 
+  if (document.activeElement !== onnxBaseUrlInput) {
+    onnxBaseUrlInput.value = settings.localOnnxConfig.baseUrl;
+  }
+  onnxLevelModeSelect.value = settings.localOnnxConfig.levelMode;
+  onnxLangSelect.value = settings.localOnnxConfig.lang;
+
   if (document.activeElement !== baseUrlInput) baseUrlInput.value = settings.openAIConfig.baseUrl;
   if (document.activeElement !== apiKeyInput) apiKeyInput.value = settings.openAIConfig.apiKey;
   if (document.activeElement !== modelInput) modelInput.value = settings.openAIConfig.model;
@@ -150,6 +193,8 @@ function mergePatch(
   patch: Partial<ExtensionSettings>
 ): Partial<ExtensionSettings> {
   const merged: Partial<ExtensionSettings> = { ...current, ...patch };
+  const localOnnxConfig = patch.localOnnxConfig ?? current.localOnnxConfig;
+  if (localOnnxConfig) merged.localOnnxConfig = localOnnxConfig;
   const openAIConfig = patch.openAIConfig ?? current.openAIConfig;
   if (openAIConfig) merged.openAIConfig = openAIConfig;
   return merged;
@@ -186,6 +231,90 @@ async function flushSave(): Promise<void> {
     if (revision !== saveRevision) return;
     setSaveState('Save failed');
     console.error('[Chunk Reader] Failed to save settings:', toErrorMessage(error));
+  }
+}
+
+function requestOnnxHealth(baseUrl: string): Promise<OnnxHealthMessageResponse> {
+  return new Promise<OnnxHealthMessageResponse>((resolve, reject) => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) {
+      reject(new Error('Extension runtime is unavailable'));
+      return;
+    }
+
+    try {
+      chrome.runtime.sendMessage(
+        { type: 'chunk-reader:onnx-health', baseUrl },
+        (response: unknown) => {
+          const runtimeError = chrome.runtime.lastError;
+          if (runtimeError) {
+            reject(new Error(runtimeError.message ?? 'Health check request failed'));
+            return;
+          }
+          if (!response || typeof response !== 'object') {
+            reject(new Error('Invalid response from service worker'));
+            return;
+          }
+          resolve(response as OnnxHealthMessageResponse);
+        }
+      );
+    } catch (error) {
+      reject(new Error(toErrorMessage(error)));
+    }
+  });
+}
+
+function formatOnnxHealthSuccess(data: OnnxHealthResponse, latencyMs: number): string {
+  const baseModel = data.model?.trim() || data.model_file?.trim() || data.status;
+  const modelFile = data.model_file?.trim();
+  const modelLabel =
+    data.model?.trim() && modelFile && modelFile !== data.model.trim()
+      ? `${data.model.trim()} (${modelFile})`
+      : baseModel;
+  const parts = [`Connected: ${modelLabel}`];
+  const langCount = data.languages?.length;
+  if (typeof langCount === 'number' && langCount > 0) {
+    parts.push(`${langCount} ${langCount === 1 ? 'language' : 'languages'}`);
+  }
+  parts.push(`${latencyMs} ms`);
+  return parts.join(', ');
+}
+
+function formatOnnxHealthError(message: string): string {
+  const lower = message.toLowerCase();
+  const unreachable =
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('econnrefused') ||
+    lower.includes('connection refused') ||
+    lower.includes('load failed') ||
+    lower.includes('timed out');
+  if (unreachable) {
+    return 'Cannot reach local ONNX server. Start it from multilingual-semantic-chunker or keep using offline fallback.';
+  }
+  return message;
+}
+
+async function testOnnxServer(): Promise<void> {
+  if (onnxTestInProgress) return;
+
+  onnxTestInProgress = true;
+  testOnnxButton.disabled = true;
+  setOnnxTestResult('Checking local ONNX server…', 'pending');
+
+  try {
+    await flushSave();
+    const config = readLocalOnnxConfig();
+    const response = await requestOnnxHealth(config.baseUrl);
+    if (response.ok) {
+      setOnnxTestResult(formatOnnxHealthSuccess(response.data, response.latencyMs), 'ok');
+    } else {
+      setOnnxTestResult(formatOnnxHealthError(response.error), 'error');
+    }
+  } catch (error) {
+    setOnnxTestResult(formatOnnxHealthError(toErrorMessage(error)), 'error');
+  } finally {
+    onnxTestInProgress = false;
+    testOnnxButton.disabled = false;
   }
 }
 
@@ -280,6 +409,22 @@ function bindEvents(): void {
       queueSave({ highlightStyle: input.value }, 0);
     });
   }
+
+  const onOnnxConfigInput = (): void => {
+    setOnnxTestResult('', 'pending');
+    queueSave({ localOnnxConfig: readLocalOnnxConfig() }, 350);
+  };
+  const onOnnxSelectChange = (): void => {
+    setOnnxTestResult('', 'pending');
+    queueSave({ localOnnxConfig: readLocalOnnxConfig() }, 0);
+  };
+  onnxBaseUrlInput.addEventListener('input', onOnnxConfigInput);
+  onnxLevelModeSelect.addEventListener('change', onOnnxSelectChange);
+  onnxLangSelect.addEventListener('change', onOnnxSelectChange);
+
+  testOnnxButton.addEventListener('click', () => {
+    void testOnnxServer();
+  });
 
   const onAIConfigInput = (): void => {
     setTestResult('', 'pending');

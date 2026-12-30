@@ -1,4 +1,5 @@
 import type { IChunkerEngine } from './base';
+import { LocalOnnxChunker, type OnnxChunkTransport } from './engines/local-onnx-chunker';
 import { LocalRuleChunker } from './engines/local-rule-chunker';
 import { OpenAICompatibleChunker } from './engines/openai-compatible-chunker';
 import type { CompletionTransport } from './engines/openai-transport';
@@ -97,9 +98,11 @@ export class ChunkerRegistry {
 
 export function createDefaultRegistry(
   settings: ExtensionSettings,
-  transport?: CompletionTransport
+  transport?: CompletionTransport,
+  onnxTransport?: OnnxChunkTransport
 ): ChunkerRegistry {
   const registry = new ChunkerRegistry();
+  registry.register(new LocalOnnxChunker(settings.localOnnxConfig, onnxTransport));
   registry.register(new LocalRuleChunker());
   registry.register(
     transport

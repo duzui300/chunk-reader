@@ -7,12 +7,19 @@ export interface PacingChunk {
   text?: string;
   /** True when the next step crosses into a new paragraph/block. */
   isBlockBoundary?: boolean;
+  /** Optional hierarchical break level from neural chunkers (2 = clause boundary). */
+  endLevel?: number;
 }
 
-const SENTENCE_END_PATTERN = /[.!?…]["'”’»)\]}]*$/;
-const CLAUSE_BREAK_PATTERN = /[,;:—–]["'”’»)\]}]*$/;
+const SENTENCE_END_PATTERN = /[.!?…。！？]["'”’»)\]}」』】]*$/;
+const CLAUSE_BREAK_PATTERN = /[,;:—–，、；：]["'”’»)\]}」』】]*$/;
+const LATIN_DIGIT_PATTERN = /[\p{Script=Latin}0-9]/gu;
+const CJK_CHAR_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+const HANGUL_CHAR_PATTERN = /\p{Script=Hangul}/gu;
 const MIN_DELAY_MS = 120;
 const AVG_CHARS_PER_WORD = 5.5;
+const AVG_CJK_CHARS_PER_WORD = 2.0;
+const AVG_HANGUL_CHARS_PER_WORD = 2.5;
 
 function toPacingChunk(input: number | PacingChunk): PacingChunk {
   if (typeof input === 'number') {
@@ -21,14 +28,16 @@ function toPacingChunk(input: number | PacingChunk): PacingChunk {
   return {
     wordCount: Math.max(1, input.wordCount),
     text: input.text,
-    isBlockBoundary: input.isBlockBoundary
+    isBlockBoundary: input.isBlockBoundary,
+    endLevel: input.endLevel
   };
 }
 
 /**
  * Computes dwell time for a chunk. In linear mode it is strictly proportional
  * to word count; in natural-rhythm mode it adds subtle breathing pauses at
- * clause, sentence, and paragraph boundaries plus gentle word-length weighting.
+ * clause, sentence, and paragraph boundaries plus gentle multilingual
+ * character-density weighting.
  */
 export function computeChunkDelayMs(
   input: number | PacingChunk,
@@ -47,9 +56,14 @@ export function computeChunkDelayMs(
   const trimmed = chunk.text?.trim() ?? '';
 
   if (trimmed.length > 0) {
-    const letters = trimmed.replace(/[^A-Za-z0-9]/g, '').length;
-    if (letters > 0) {
-      const lengthEquivalent = letters / AVG_CHARS_PER_WORD;
+    const latinCount = (trimmed.match(LATIN_DIGIT_PATTERN) ?? []).length;
+    const cjkCount = (trimmed.match(CJK_CHAR_PATTERN) ?? []).length;
+    const hangulCount = (trimmed.match(HANGUL_CHAR_PATTERN) ?? []).length;
+    const lengthEquivalent =
+      latinCount / AVG_CHARS_PER_WORD +
+      cjkCount / AVG_CJK_CHARS_PER_WORD +
+      hangulCount / AVG_HANGUL_CHARS_PER_WORD;
+    if (lengthEquivalent > 0) {
       const blended = chunk.wordCount * 0.75 + lengthEquivalent * 0.25;
       effectiveWords = Math.min(
         chunk.wordCount * 1.35,
@@ -60,12 +74,13 @@ export function computeChunkDelayMs(
 
   let delay = effectiveWords * msPerWord;
 
-  if (trimmed.length > 0) {
-    if (SENTENCE_END_PATTERN.test(trimmed)) {
-      delay += Math.min(260, msPerWord * 1.15);
-    } else if (CLAUSE_BREAK_PATTERN.test(trimmed)) {
-      delay += Math.min(130, msPerWord * 0.55);
-    }
+  if (trimmed.length > 0 && SENTENCE_END_PATTERN.test(trimmed)) {
+    delay += Math.min(260, msPerWord * 1.15);
+  } else if (
+    (trimmed.length > 0 && CLAUSE_BREAK_PATTERN.test(trimmed)) ||
+    chunk.endLevel === 2
+  ) {
+    delay += Math.min(130, msPerWord * 0.55);
   }
 
   if (chunk.isBlockBoundary) {

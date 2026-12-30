@@ -78,7 +78,7 @@ flowchart TD
 
 ### 目录结构
 ```text
-D:\herdrRepo\trySomething\
+chunk-reader/
 ├── package.json
 ├── tsconfig.json
 ├── vite.config.ts

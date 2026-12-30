@@ -18,6 +18,20 @@ function invokeCompletion(request: unknown, sender: any = { tab: { id: 1 }, url:
   });
 }
 
+function invokeOnnxChunk(request: unknown, sender: any = { tab: { id: 1 }, url: 'https://example.com' }) {
+  return new Promise<any>((resolve) => {
+    const keepOpen = messageListener?.({ type: 'chunk-reader:onnx-chunk', request }, sender, resolve);
+    expect(keepOpen).toBe(true);
+  });
+}
+
+function invokeOnnxHealth(baseUrl?: unknown, sender: any = {}) {
+  return new Promise<any>((resolve) => {
+    const keepOpen = messageListener?.({ type: 'chunk-reader:onnx-health', baseUrl }, sender, resolve);
+    expect(keepOpen).toBe(true);
+  });
+}
+
 beforeEach(async () => {
   storedSettings = {
     ...structuredClone(DEFAULT_SETTINGS),
@@ -108,5 +122,96 @@ describe('service worker completion handler', () => {
     const body = JSON.parse(init.body as string);
     expect(body.model).toBe('stored-model');
     expect(body.messages).toEqual([{ role: 'user', content: 'hi' }]);
+  });
+});
+
+describe('service worker local ONNX handlers', () => {
+  it('routes chunk-reader:onnx-chunk with auto level_mode and granularity to the stored loopback endpoint', async () => {
+    const payload = {
+      lang: 'en',
+      level_mode: 'auto',
+      mode: 'dp:short',
+      latency_ms: 3.5,
+      chunks: [{ text: 'Hello world', startOffset: 0, endOffset: 11, wordCount: 2, endLevel: 2 }]
+    };
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const response = await invokeOnnxChunk({
+      text: 'Hello world',
+      lang: 'auto',
+      level_mode: 'auto',
+      granularity: 'short'
+    });
+
+    expect(response).toEqual({ ok: true, data: payload });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://127.0.0.1:8765/chunk');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({
+      text: 'Hello world',
+      lang: 'auto',
+      level_mode: 'auto',
+      granularity: 'short'
+    });
+  });
+
+  it('rejects malformed onnx-chunk requests and non-loopback endpoints', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const invalidResp = await invokeOnnxChunk({
+      baseUrl: 'http://127.0.0.1:8765',
+      text: 'Hello world',
+      lang: 'auto',
+      level_mode: 'fine',
+      granularity: 'standard'
+    });
+    expect(invalidResp).toEqual({ ok: false, error: 'Invalid ONNX chunk request' });
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    (storedSettings as any).localOnnxConfig.baseUrl = 'https://remote.example:8765';
+    const remoteResp = await invokeOnnxChunk({
+      text: 'Hello world',
+      lang: 'auto',
+      level_mode: 'fine',
+      granularity: 'standard'
+    });
+    expect(remoteResp.ok).toBe(false);
+    expect(remoteResp.error).toMatch(/loopback/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('handles chunk-reader:onnx-health and only accepts baseUrl override from extension pages', async () => {
+    const healthPayload = {
+      status: 'ok',
+      model: 'chunk-mdeberta-int8',
+      model_file: 'model_int8.onnx',
+      languages: ['en', 'zh', 'ja', 'ko', 'es', 'fr', 'de', 'it', 'pt']
+    };
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify(healthPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const popupResp = await invokeOnnxHealth('http://localhost:9001', {});
+    expect(popupResp.ok).toBe(true);
+    expect(popupResp.data).toEqual(healthPayload);
+    expect(typeof popupResp.latencyMs).toBe('number');
+    expect((fetchMock.mock.calls[0] as [string])[0]).toBe('http://localhost:9001/health');
+
+    const contentResp = await invokeOnnxHealth('http://localhost:9999', { tab: { id: 1 } });
+    expect(contentResp.ok).toBe(true);
+    expect((fetchMock.mock.calls[1] as [string])[0]).toBe('http://127.0.0.1:8765/health');
   });
 });

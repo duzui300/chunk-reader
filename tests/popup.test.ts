@@ -34,7 +34,15 @@ vi.mock('../src/utils/storage', () => ({
   normalizeSettings: (raw: any) => ({ ...structuredClone(DEFAULT_SETTINGS), ...(raw ?? {}) }),
   isHostDisabled: () => false,
   isEngineType: (value: unknown) =>
-    value === 'local-rule' || value === 'openai-compatible' || value === 'spacy',
+    value === 'local-onnx' ||
+    value === 'local-rule' ||
+    value === 'openai-compatible' ||
+    value === 'spacy',
+  isOnnxLevelMode: (value: unknown) =>
+    value === 'auto' || value === 'fine' || value === 'coarse',
+  isOnnxLang: (value: unknown) =>
+    typeof value === 'string' &&
+    ['auto', 'en', 'es', 'fr', 'ja', 'ko', 'de', 'zh', 'it', 'pt'].includes(value),
   isGranularity: (value: unknown) =>
     value === 'short' || value === 'standard' || value === 'long',
   isHexColor: (value: unknown) => typeof value === 'string' && /^#/.test(value),
@@ -82,6 +90,7 @@ function createFakeElement(id?: string, value = ''): FakeElement {
 
 interface PopupDom {
   byId: (id: string) => FakeElement;
+  engineInputs: FakeElement[];
 }
 
 function createPopupDom(): PopupDom {
@@ -91,6 +100,12 @@ function createPopupDom(): PopupDom {
     'site-bar',
     'site-label',
     'toggle-site',
+    'onnx-panel',
+    'onnx-base-url',
+    'onnx-level-mode',
+    'onnx-lang',
+    'test-onnx-server',
+    'onnx-test-result',
     'openai-panel',
     'base-url',
     'api-key',
@@ -110,7 +125,7 @@ function createPopupDom(): PopupDom {
   ];
   for (const id of ids) elements.set(id, createFakeElement(id));
 
-  const engineInputs = ['local-rule', 'openai-compatible', 'spacy'].map((value) =>
+  const engineInputs = ['local-onnx', 'local-rule', 'openai-compatible', 'spacy'].map((value) =>
     createFakeElement('', value)
   );
   const granularityInputs = ['short', 'standard', 'long'].map((value) =>
@@ -138,6 +153,7 @@ function createPopupDom(): PopupDom {
   };
 
   return {
+    engineInputs,
     byId: (id: string) => {
       const element = elements.get(id);
       if (!element) throw new Error(`Missing fake element #${id}`);
@@ -214,5 +230,74 @@ describe('popup settings saving', () => {
 
     expect(spotlightInput.checked).toBe(true);
     expect(saveState.textContent).toBe('Saved');
+  });
+
+  it('defaults to local-rule, reveals the ONNX panel when selected, and formats live and unreachable health results', async () => {
+    const dom = createPopupDom();
+    const sentMessages: unknown[] = [];
+    let nextHealthResponse: unknown = {
+      ok: true,
+      latencyMs: 12,
+      data: {
+        status: 'ok',
+        model: 'Multilingual-MiniLM',
+        model_file: 'model_int8.onnx',
+        languages: ['en', 'zh', 'ja', 'ko', 'es', 'fr', 'de', 'it', 'pt']
+      }
+    };
+    (globalThis as any).chrome = {
+      runtime: {
+        lastError: undefined,
+        sendMessage: (message: unknown, callback: (resp: unknown) => void) => {
+          sentMessages.push(message);
+          callback(nextHealthResponse);
+        }
+      }
+    };
+
+    await loadPopup();
+
+    expect(dom.byId('onnx-panel').hidden).toBe(true);
+    expect(dom.byId('openai-panel').hidden).toBe(true);
+
+    const onnxRadio = dom.engineInputs.find((input) => input.value === 'local-onnx')!;
+    for (const input of dom.engineInputs) input.checked = input === onnxRadio;
+    onnxRadio.dispatch('change');
+    await flushMicrotasks();
+
+    expect(dom.byId('onnx-panel').hidden).toBe(false);
+    expect(dom.byId('onnx-base-url').value).toBe('http://127.0.0.1:8765');
+    expect(dom.byId('onnx-level-mode').value).toBe('auto');
+    expect(dom.byId('onnx-lang').value).toBe('auto');
+
+    dom.byId('test-onnx-server').dispatch('click');
+    await flushMicrotasks();
+
+    expect(sentMessages).toEqual([
+      { type: 'chunk-reader:onnx-health', baseUrl: 'http://127.0.0.1:8765' }
+    ]);
+    expect(dom.byId('onnx-test-result').dataset.tone).toBe('ok');
+    expect(dom.byId('onnx-test-result').textContent).toBe(
+      'Connected: Multilingual-MiniLM (model_int8.onnx), 9 languages, 12 ms'
+    );
+
+    nextHealthResponse = { ok: false, error: 'Failed to fetch' };
+    dom.byId('test-onnx-server').dispatch('click');
+    await flushMicrotasks();
+
+    expect(dom.byId('onnx-test-result').dataset.tone).toBe('error');
+    expect(dom.byId('onnx-test-result').textContent).toBe(
+      'Cannot reach local ONNX server. Start it from multilingual-semantic-chunker or keep using offline fallback.'
+    );
+
+    nextHealthResponse = {
+      ok: false,
+      error: 'Local ONNX server URL must target a loopback address (127.0.0.1, localhost, or ::1)'
+    };
+    dom.byId('test-onnx-server').dispatch('click');
+    await flushMicrotasks();
+
+    expect(dom.byId('onnx-test-result').dataset.tone).toBe('error');
+    expect(dom.byId('onnx-test-result').textContent).toContain('loopback address');
   });
 });

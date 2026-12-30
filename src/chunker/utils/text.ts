@@ -24,17 +24,37 @@ export function extendEndOverTrailingPunctuation(text: string, end: number): num
   return cursor;
 }
 
+const CJK_OR_HANGUL_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+const MIN_CJK_CHARS = 12;
+const MIN_LATIN_LETTERS = 20;
+
 /**
  * Cheap heuristic: only process blocks that are predominantly Latin-alphabet
- * English text. This prevents the extension from touching navigation or pages
- * written in non-Latin scripts.
+ * English text. Kept for compatibility.
  */
 export function looksEnglish(text: string): boolean {
   const letters = text.match(/\p{L}/gu);
-  if (!letters || letters.length < 20) return false;
+  if (!letters || letters.length < MIN_LATIN_LETTERS) return false;
   const asciiLetters = text.match(/[A-Za-z]/g);
   const asciiCount = asciiLetters ? asciiLetters.length : 0;
   return asciiCount / letters.length >= 0.6;
+}
+
+/**
+ * Multilingual readable-block heuristic covering English, accented European
+ * Latin scripts (es/fr/de/it/pt), and CJK/Hangul scripts (zh/ja/ko) while
+ * skipping short UI labels and non-prose symbols.
+ */
+export function looksReadableBlock(text: string): boolean {
+  const cjkChars = text.match(CJK_OR_HANGUL_PATTERN);
+  if (cjkChars && cjkChars.length >= MIN_CJK_CHARS) return true;
+
+  const letters = text.match(/\p{L}/gu);
+  if (!letters || letters.length < MIN_LATIN_LETTERS) return false;
+
+  const latinLetters = text.match(/\p{Script=Latin}/gu);
+  const latinCount = latinLetters ? latinLetters.length : 0;
+  return latinCount / letters.length >= 0.6;
 }
 
 export function truncate(text: string, maxLength: number): string {

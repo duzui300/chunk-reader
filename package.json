@@ -1,8 +1,8 @@
 {
   "name": "chunk-reader",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "Chrome/Edge extension for chunk-by-chunk English reading training",
+  "description": "Chrome/Edge extension for multilingual chunk-by-chunk reading training",
   "type": "module",
   "engines": {
     "node": ">=18.0.0"

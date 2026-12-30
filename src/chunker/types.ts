@@ -5,14 +5,48 @@ export interface TextChunk {
   /** Character offset one past the last character. */
   endOffset: number;
   wordCount: number;
+  endLevel?: number;
 }
 
 export type Granularity = 'short' | 'standard' | 'long';
-export type EngineType = 'local-rule' | 'openai-compatible' | 'spacy';
+export type EngineType = 'local-onnx' | 'local-rule' | 'openai-compatible' | 'spacy';
 export type HighlightStyle = 'background' | 'underline';
+export type OnnxLevelMode = 'auto' | 'fine' | 'coarse';
+export type ResolvedOnnxLevelMode = OnnxLevelMode;
+export type OnnxLang =
+  | 'auto'
+  | 'en'
+  | 'es'
+  | 'fr'
+  | 'ja'
+  | 'ko'
+  | 'de'
+  | 'zh'
+  | 'it'
+  | 'pt';
+
+export const ONNX_LANGUAGES: readonly OnnxLang[] = [
+  'auto',
+  'en',
+  'es',
+  'fr',
+  'ja',
+  'ko',
+  'de',
+  'zh',
+  'it',
+  'pt'
+];
 
 export interface ChunkOptions {
   granularity: Granularity;
+}
+
+export interface LocalOnnxConfig {
+  baseUrl: string;
+  levelMode: OnnxLevelMode;
+  lang: OnnxLang;
+  timeoutMs: number;
 }
 
 export interface OpenAIConfig {
@@ -37,6 +71,7 @@ export interface ExtensionSettings {
   wpm: number;
   keyboardNavigation: boolean;
   disabledHosts: string[];
+  localOnnxConfig: LocalOnnxConfig;
   openAIConfig: OpenAIConfig;
 }
 
@@ -62,6 +97,12 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   wpm: 250,
   keyboardNavigation: true,
   disabledHosts: [],
+  localOnnxConfig: {
+    baseUrl: 'http://127.0.0.1:8765',
+    levelMode: 'auto',
+    lang: 'auto',
+    timeoutMs: 8000
+  },
   openAIConfig: {
     baseUrl: 'https://api.openai.com/v1',
     apiKey: '',

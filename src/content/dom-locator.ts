@@ -1,4 +1,4 @@
-import { looksEnglish } from '../chunker/utils/text';
+import { looksReadableBlock } from '../chunker/utils/text';
 
 const BLOCK_SELECTOR = [
   'p',
@@ -303,7 +303,7 @@ export class DomLocator {
       if (!element.isConnected || !isElementVisible(element)) continue;
 
       const map = new BlockTextMap(state.entries);
-      if (!looksEnglish(map.text)) continue;
+      if (!looksReadableBlock(map.text)) continue;
 
       const block: TextBlock = { element, text: map.text, map };
       this.blocks.push(block);

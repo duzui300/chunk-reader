@@ -1,10 +1,13 @@
 import {
   clampWpm,
   DEFAULT_SETTINGS,
+  ONNX_LANGUAGES,
   type EngineType,
   type ExtensionSettings,
   type Granularity,
-  type HighlightStyle
+  type HighlightStyle,
+  type OnnxLang,
+  type OnnxLevelMode
 } from '../chunker/types';
 import { isRecord } from '../chunker/utils/text';
 
@@ -23,6 +26,7 @@ function cloneSettings(settings: ExtensionSettings): ExtensionSettings {
   return {
     ...settings,
     disabledHosts: [...settings.disabledHosts],
+    localOnnxConfig: { ...settings.localOnnxConfig },
     openAIConfig: { ...settings.openAIConfig }
   };
 }
@@ -39,7 +43,20 @@ function getStorageArea(): chrome.storage.StorageArea | null {
 }
 
 export function isEngineType(value: unknown): value is EngineType {
-  return value === 'local-rule' || value === 'openai-compatible' || value === 'spacy';
+  return (
+    value === 'local-onnx' ||
+    value === 'local-rule' ||
+    value === 'openai-compatible' ||
+    value === 'spacy'
+  );
+}
+
+export function isOnnxLevelMode(value: unknown): value is OnnxLevelMode {
+  return value === 'auto' || value === 'fine' || value === 'coarse';
+}
+
+export function isOnnxLang(value: unknown): value is OnnxLang {
+  return typeof value === 'string' && (ONNX_LANGUAGES as readonly string[]).includes(value);
 }
 
 export function isGranularity(value: unknown): value is Granularity {
@@ -90,7 +107,13 @@ function clampTimeout(value: unknown): number {
 /** Validates and fills defaults for anything read from chrome.storage. */
 export function normalizeSettings(raw: unknown): ExtensionSettings {
   const input = isRecord(raw) ? raw : {};
+  const localOnnx = isRecord(input.localOnnxConfig) ? input.localOnnxConfig : {};
   const openAI = isRecord(input.openAIConfig) ? input.openAIConfig : {};
+
+  const onnxBaseUrl =
+    typeof localOnnx.baseUrl === 'string' && localOnnx.baseUrl.trim().length > 0
+      ? localOnnx.baseUrl.trim()
+      : DEFAULT_SETTINGS.localOnnxConfig.baseUrl;
 
   const baseUrl =
     typeof openAI.baseUrl === 'string' && openAI.baseUrl.trim().length > 0
@@ -133,6 +156,14 @@ export function normalizeSettings(raw: unknown): ExtensionSettings {
         : DEFAULT_SETTINGS.keyboardNavigation,
     wpm: clampWpm(input.wpm ?? DEFAULT_SETTINGS.wpm),
     disabledHosts: normalizeDisabledHosts(input.disabledHosts),
+    localOnnxConfig: {
+      baseUrl: onnxBaseUrl,
+      levelMode: isOnnxLevelMode(localOnnx.levelMode)
+        ? localOnnx.levelMode
+        : DEFAULT_SETTINGS.localOnnxConfig.levelMode,
+      lang: isOnnxLang(localOnnx.lang) ? localOnnx.lang : DEFAULT_SETTINGS.localOnnxConfig.lang,
+      timeoutMs: clampTimeout(localOnnx.timeoutMs)
+    },
     openAIConfig: {
       baseUrl,
       apiKey: typeof openAI.apiKey === 'string' ? openAI.apiKey : '',
@@ -184,6 +215,10 @@ async function performSaveSettings(
   const updated = normalizeSettings({
     ...current,
     ...patch,
+    localOnnxConfig: {
+      ...current.localOnnxConfig,
+      ...(patch.localOnnxConfig ?? {})
+    },
     openAIConfig: {
       ...current.openAIConfig,
       ...(patch.openAIConfig ?? {})

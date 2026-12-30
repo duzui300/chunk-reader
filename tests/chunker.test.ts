@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IChunkerEngine } from '../src/chunker/base';
+import {
+  buildLocalOnnxUrl,
+  LocalOnnxChunker,
+  resolveOnnxLevelMode,
+  type OnnxChunkRequest,
+  type OnnxChunkResponse,
+  type OnnxChunkTransport
+} from '../src/chunker/engines/local-onnx-chunker';
 import { LocalRuleChunker } from '../src/chunker/engines/local-rule-chunker';
 import { OpenAICompatibleChunker } from '../src/chunker/engines/openai-compatible-chunker';
 import {
@@ -10,15 +18,16 @@ import {
   type CompletionTransport
 } from '../src/chunker/engines/openai-transport';
 import { SpacyChunker } from '../src/chunker/engines/spacy-chunker';
-import { ChunkerRegistry } from '../src/chunker/registry';
+import { ChunkerRegistry, createDefaultRegistry } from '../src/chunker/registry';
 import {
   DEFAULT_SETTINGS,
   type ChunkOptions,
+  type LocalOnnxConfig,
   type OpenAIConfig,
   type TextChunk
 } from '../src/chunker/types';
 import { hashString, LRUCache } from '../src/chunker/utils/lru-cache';
-import { countWords } from '../src/chunker/utils/text';
+import { countWords, looksReadableBlock } from '../src/chunker/utils/text';
 import { BlockTextMap, DomLocator } from '../src/content/dom-locator';
 import { computeChunkDelayMs, Pacer } from '../src/content/pacer';
 import { hexToRgba, isDarkCssColor } from '../src/content/renderer';
@@ -787,6 +796,31 @@ describe('Natural rhythm pacing', () => {
 
     expect(denseWords).toBeGreaterThan(shortWords);
   });
+
+  it('honors neural endLevel 2 clause pauses without punctuation and weights CJK density smoothly', () => {
+    const plain = computeChunkDelayMs({ wordCount: 4, text: 'when the morning train' }, 300, true);
+    const neuralClause = computeChunkDelayMs(
+      { wordCount: 4, text: 'when the morning train', endLevel: 2 },
+      300,
+      true
+    );
+    const linearNeural = computeChunkDelayMs(
+      { wordCount: 4, text: 'when the morning train', endLevel: 2 },
+      300,
+      false
+    );
+
+    expect(neuralClause).toBeGreaterThan(plain);
+    expect(linearNeural).toBe(800);
+
+    const shortZh = computeChunkDelayMs({ wordCount: 3, text: '我们走' }, 300, true);
+    const denseZh = computeChunkDelayMs({ wordCount: 3, text: '我们一起去附近的公园散步' }, 300, true);
+    const clauseZh = computeChunkDelayMs({ wordCount: 3, text: '今天天气真不错，' }, 300, true);
+    const sentenceZh = computeChunkDelayMs({ wordCount: 3, text: '今天天气真不错。' }, 300, true);
+
+    expect(denseZh).toBeGreaterThan(shortZh);
+    expect(sentenceZh).toBeGreaterThan(clauseZh);
+  });
 });
 
 describe('Surface luminance and host pause settings', () => {
@@ -828,5 +862,236 @@ describe('Surface luminance and host pause settings', () => {
     (locator as unknown as { blocks: unknown[] }).blocks = fakeBlocks;
 
     expect(locator.findViewportBlockIndex(800)).toBe(2);
+  });
+});
+
+describe('LocalOnnxChunker', () => {
+  const baseConfig: LocalOnnxConfig = {
+    baseUrl: 'http://127.0.0.1:8765',
+    levelMode: 'auto',
+    lang: 'auto',
+    timeoutMs: 8000
+  };
+
+  it('preserves auto levelMode for 3-tier neural DP and honors explicit fine/coarse overrides', () => {
+    expect(resolveOnnxLevelMode('auto', 'short')).toBe('auto');
+    expect(resolveOnnxLevelMode('auto', 'standard')).toBe('auto');
+    expect(resolveOnnxLevelMode('auto', 'long')).toBe('auto');
+    expect(resolveOnnxLevelMode('fine', 'long')).toBe('fine');
+    expect(resolveOnnxLevelMode('coarse', 'short')).toBe('coarse');
+  });
+
+  it('validates loopback URLs and rejects remote or non-HTTP endpoints', () => {
+    expect(buildLocalOnnxUrl('http://127.0.0.1:8765', '/chunk')).toBe('http://127.0.0.1:8765/chunk');
+    expect(buildLocalOnnxUrl('http://localhost:8765/', '/health')).toBe('http://localhost:8765/health');
+    expect(buildLocalOnnxUrl('http://[::1]:8765/chunk', '/health')).toBe('http://[::1]:8765/health');
+    expect(() => buildLocalOnnxUrl('https://evil.example:8765', '/chunk')).toThrow(/loopback/);
+    expect(() => buildLocalOnnxUrl('file:///etc/passwd', '/chunk')).toThrow(/http or https/);
+    expect(() => buildLocalOnnxUrl('', '/chunk')).toThrow(/empty/);
+  });
+
+  it('sends level_mode auto with distinct short/standard/long granularity and validates UTF-16 chunks', async () => {
+    const requests: OnnxChunkRequest[] = [];
+    const text = '今天天气真不错，我们一起去公园散步吧。';
+    const transport: OnnxChunkTransport = async (req): Promise<OnnxChunkResponse> => {
+      requests.push(req);
+      return {
+        lang: 'zh',
+        level_mode: req.level_mode,
+        mode: `dp:${req.granularity}`,
+        latency_ms: 4.2,
+        chunks: [
+          { text: '今天天气真不错，', startOffset: 0, endOffset: 8, wordCount: 4, endLevel: 1 },
+          { text: '我们一起去公园散步吧。', startOffset: 8, endOffset: 19, wordCount: 5, endLevel: 2 }
+        ]
+      };
+    };
+
+    const chunker = new LocalOnnxChunker(baseConfig, transport);
+    const shortChunks = await chunker.chunk(text, { granularity: 'short' });
+    const standardChunks = await chunker.chunk(text, { granularity: 'standard' });
+    const longChunks = await chunker.chunk(text, { granularity: 'long' });
+
+    expect(requests).toEqual([
+      { text, lang: 'auto', level_mode: 'auto', granularity: 'short' },
+      { text, lang: 'auto', level_mode: 'auto', granularity: 'standard' },
+      { text, lang: 'auto', level_mode: 'auto', granularity: 'long' }
+    ]);
+    expect(shortChunks).toEqual([
+      { text: '今天天气真不错，', startOffset: 0, endOffset: 8, wordCount: 4, endLevel: 1 },
+      { text: '我们一起去公园散步吧。', startOffset: 8, endOffset: 19, wordCount: 5, endLevel: 2 }
+    ]);
+    expect(standardChunks).toHaveLength(2);
+    expect(longChunks).toHaveLength(2);
+  });
+
+  it('throws on out-of-bounds or overlapping offsets from the ONNX server', async () => {
+    const outOfBounds: OnnxChunkTransport = async () => ({
+      lang: 'en',
+      level_mode: 'fine',
+      latency_ms: 1,
+      chunks: [{ text: 'bad', startOffset: 0, endOffset: 999, wordCount: 1 }]
+    });
+    const overlapping: OnnxChunkTransport = async () => ({
+      lang: 'en',
+      level_mode: 'fine',
+      latency_ms: 1,
+      chunks: [
+        { text: 'Hello ', startOffset: 0, endOffset: 6, wordCount: 1 },
+        { text: 'world', startOffset: 4, endOffset: 11, wordCount: 1 }
+      ]
+    });
+
+    await expect(
+      new LocalOnnxChunker(baseConfig, outOfBounds).chunk('Hello world', { granularity: 'standard' })
+    ).rejects.toThrow(/out-of-bounds/);
+
+    await expect(
+      new LocalOnnxChunker(baseConfig, overlapping).chunk('Hello world', { granularity: 'standard' })
+    ).rejects.toThrow(/overlapping/);
+  });
+
+  it('falls back to local-rule in createDefaultRegistry when local ONNX server is unreachable', async () => {
+    const failingTransport: OnnxChunkTransport = async () => {
+      throw new Error('Failed to fetch');
+    };
+    const registry = createDefaultRegistry(
+      { ...structuredClone(DEFAULT_SETTINGS), engine: 'local-onnx' },
+      undefined,
+      failingTransport
+    );
+
+    const result = await registry.chunk(SAMPLE, { granularity: 'standard' });
+
+    expect(result.engineId).toBe('local-rule');
+    expect(result.fallbackFrom).toBe('local-onnx');
+    expect(result.error).toContain('Failed to fetch');
+    expectValidChunks(SAMPLE, result.chunks);
+  });
+
+  it('normalizes localOnnxConfig fields while keeping local-rule as the default engine', () => {
+    expect(DEFAULT_SETTINGS.engine).toBe('local-rule');
+    expect(DEFAULT_SETTINGS.localOnnxConfig).toEqual({
+      baseUrl: 'http://127.0.0.1:8765',
+      levelMode: 'auto',
+      lang: 'auto',
+      timeoutMs: 8000
+    });
+
+    const normalized = normalizeSettings({
+      engine: 'local-onnx',
+      localOnnxConfig: {
+        baseUrl: '  http://localhost:9000  ',
+        levelMode: 'coarse',
+        lang: 'ja',
+        timeoutMs: 500
+      }
+    });
+    expect(normalized.engine).toBe('local-onnx');
+    expect(normalized.localOnnxConfig).toEqual({
+      baseUrl: 'http://localhost:9000',
+      levelMode: 'coarse',
+      lang: 'ja',
+      timeoutMs: 1000
+    });
+
+    const invalid = normalizeSettings({
+      localOnnxConfig: {
+        baseUrl: '   ',
+        levelMode: 'invalid',
+        lang: 'xx',
+        timeoutMs: 'nope'
+      }
+    });
+    expect(invalid.localOnnxConfig).toEqual(DEFAULT_SETTINGS.localOnnxConfig);
+  });
+});
+
+describe('Multilingual readable block detection', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('recognizes CJK (zh/ja/ko), accented European, and English blocks while rejecting short UI text', () => {
+    expect(looksReadableBlock('今天天气真不错，我们一起去公园散步吧。')).toBe(true);
+    expect(looksReadableBlock('本日は晴天なり。公園で散歩しましょう。')).toBe(true);
+    expect(looksReadableBlock('오늘 날씨가 정말 좋아서 공원에서 산책했어요.')).toBe(true);
+    expect(looksReadableBlock("L'été dernier, François a visité Montréal avec sa famille.")).toBe(true);
+    expect(looksReadableBlock('Übermäßig große Änderungen führen häufig zu Problemen.')).toBe(true);
+    expect(looksReadableBlock('The quick brown fox jumps over the lazy dog.')).toBe(true);
+
+    expect(looksReadableBlock('登录')).toBe(false);
+    expect(looksReadableBlock('メニュー')).toBe(false);
+    expect(looksReadableBlock('Sign in')).toBe(false);
+    expect(looksReadableBlock('12345 67890 !@#$%')).toBe(false);
+  });
+
+  it('collects CJK and European paragraphs in DomLocator.refresh()', () => {
+    const makeBlockEl = (text: string) => {
+      const el = {
+        nodeType: 1,
+        tagName: 'P',
+        isConnected: true,
+        isContentEditable: false,
+        parentElement: null as any,
+        matches: (selector: string) => selector.includes('p') && !selector.includes('script'),
+        closest: (selector: string) => (selector.includes('script') ? null : el),
+        getClientRects: () => [{ width: 200, height: 24 }],
+        getBoundingClientRect: () => ({ width: 200, height: 24, top: 20, bottom: 44 })
+      };
+      const textNode = {
+        nodeType: 3,
+        data: text,
+        nodeValue: text,
+        length: text.length,
+        parentElement: el
+      };
+      return { el, textNode };
+    };
+
+    const zh = makeBlockEl('今天天气真不错，我们一起去公园散步吧。');
+    const ja = makeBlockEl('本日は晴天なり。公園で散歩しましょう。');
+    const ko = makeBlockEl('오늘 날씨가 정말 좋아서 공원에서 산책했어요.');
+    const fr = makeBlockEl("L'été dernier, François a visité Montréal avec sa famille.");
+    const shortUi = makeBlockEl('登录');
+    const nodes = [zh.textNode, ja.textNode, ko.textNode, fr.textNode, shortUi.textNode];
+
+    vi.stubGlobal('Node', { TEXT_NODE: 3, ELEMENT_NODE: 1 });
+    vi.stubGlobal('NodeFilter', {
+      SHOW_TEXT: 4,
+      SHOW_ELEMENT: 1,
+      FILTER_ACCEPT: 1,
+      FILTER_REJECT: 2,
+      FILTER_SKIP: 3
+    });
+    vi.stubGlobal('HTMLElement', Object);
+    vi.stubGlobal('window', {
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', overflow: 'visible' })
+    });
+    vi.stubGlobal('document', {
+      body: {},
+      createTreeWalker: (_root: unknown, _what: unknown, filter: { acceptNode: (n: any) => number }) => {
+        let idx = 0;
+        return {
+          nextNode() {
+            while (idx < nodes.length) {
+              const candidate = nodes[idx++];
+              if (filter.acceptNode(candidate) === 1) return candidate;
+            }
+            return null;
+          }
+        };
+      }
+    });
+
+    const locator = new DomLocator();
+    locator.refresh();
+
+    expect(locator.getBlocks().map((b) => b.text)).toEqual([
+      '今天天气真不错，我们一起去公园散步吧。',
+      '本日は晴天なり。公園で散歩しましょう。',
+      '오늘 날씨가 정말 좋아서 공원에서 산책했어요.',
+      "L'été dernier, François a visité Montréal avec sa famille."
+    ]);
   });
 });

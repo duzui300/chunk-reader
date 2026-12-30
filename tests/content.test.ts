@@ -496,4 +496,50 @@ describe('content harness', () => {
       vi.useRealTimers();
     }
   });
+
+  it('rechunks active block and updates badge when localOnnxConfig changes', async () => {
+    const b0 = makeBlock('b0', 'Block zero text long enough for english readers here.');
+    state.blocks = [b0];
+    state.activeEngineId = 'local-onnx';
+    state.settings = { ...structuredClone(DEFAULT_SETTINGS), engine: 'local-onnx' };
+
+    let callCount = 0;
+    state.chunkHandler = async () => {
+      callCount += 1;
+      return {
+        chunks:
+          callCount === 1
+            ? chunks(['Block zero', 0, 10], ['text long', 11, 20])
+            : chunks(['Block zero text long', 0, 20]),
+        engineId: 'local-onnx',
+        engineName: 'Local Chunk Model (ONNX)'
+      };
+    };
+
+    (globalThis as any).chrome = {
+      storage: {
+        onChanged: {
+          addListener: (fn: (changes: any, areaName: string) => void) => {
+            state.storageChangeListeners.push(fn);
+          }
+        }
+      }
+    };
+
+    await loadContent();
+    expect(widgetInstances[0].state.engineLabel).toBe('ONNX');
+
+    state.keydownHandlers[0](keyEvent('ArrowRight'));
+    await flush();
+    expect(callCount).toBe(1);
+    expect(rendererInstances[0].renders.at(-1).active[0]).toMatchObject({ startOffset: 0, endOffset: 10 });
+
+    const nextSettings = structuredClone(state.settings);
+    nextSettings.localOnnxConfig.levelMode = 'coarse';
+    state.storageChangeListeners[0]({ settings: { newValue: nextSettings } }, 'local');
+    await flush();
+
+    expect(callCount).toBe(2);
+    expect(rendererInstances[0].renders.at(-1).active[0]).toMatchObject({ startOffset: 0, endOffset: 20 });
+  });
 });

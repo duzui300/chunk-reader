@@ -34,7 +34,7 @@
           </div>
           <div class="brand-text">
             <h1>Chunk Reader</h1>
-            <p>Read English in meaning units</p>
+            <p>Read in meaning units across 9 languages</p>
           </div>
         </div>
         <label class="switch" title="Enable or disable chunk highlighting">
@@ -55,10 +55,17 @@
         <h2>Chunking engine</h2>
         <div class="engine-list">
           <label class="engine-option">
+            <input type="radio" name="engine" value="local-onnx" />
+            <span class="engine-body">
+              <span class="engine-title">Local Chunk Model (ONNX) <span class="tag">9 Langs</span></span>
+              <span class="engine-desc">Local 9-language neural model (S/M/L DP) with automatic offline fallback.</span>
+            </span>
+          </label>
+          <label class="engine-option">
             <input type="radio" name="engine" value="local-rule" />
             <span class="engine-body">
               <span class="engine-title">Local rules <span class="tag">Offline</span></span>
-              <span class="engine-desc">compromise.js syntax + phrase rules. Instant and private.</span>
+              <span class="engine-desc">English compromise.js syntax + phrase rules. Instant and private.</span>
             </span>
           </label>
           <label class="engine-option">
@@ -75,6 +82,56 @@
               <span class="engine-desc">Dependency-parse engine slot reserved for a future release.</span>
             </span>
           </label>
+        </div>
+
+        <div id="onnx-panel" class="engine-panel" hidden>
+          <label class="field">
+            <span class="field-label">Endpoint URL</span>
+            <input
+              id="onnx-base-url"
+              type="url"
+              spellcheck="false"
+              autocomplete="off"
+              placeholder="http://127.0.0.1:8765"
+            />
+          </label>
+          <label class="field">
+            <span class="field-label">Level mode</span>
+            <select id="onnx-level-mode">
+              <option value="auto">Auto (S/M/L Neural DP)</option>
+              <option value="fine">Fine (1+2)</option>
+              <option value="coarse">Coarse (2 only)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Language</span>
+            <select id="onnx-lang">
+              <option value="auto">Auto Detect</option>
+              <option value="en">English (en)</option>
+              <option value="es">Spanish (es)</option>
+              <option value="fr">French (fr)</option>
+              <option value="ja">Japanese (ja)</option>
+              <option value="ko">Korean (ko)</option>
+              <option value="de">German (de)</option>
+              <option value="zh">Chinese (zh)</option>
+              <option value="it">Italian (it)</option>
+              <option value="pt">Portuguese (pt)</option>
+            </select>
+          </label>
+          <p class="hint">
+            Connects to your local ONNX server on loopback (e.g. <code>http://127.0.0.1:8765</code>).
+            Get the companion server from
+            <a
+              href="https://github.com/duzui300/multilingual-semantic-chunker"
+              target="_blank"
+              rel="noopener noreferrer"
+            >multilingual-semantic-chunker</a>.
+            Falls back to local rules automatically if stopped.
+          </p>
+          <button id="test-onnx-server" type="button" class="button secondary">
+            Test Server
+          </button>
+          <p id="onnx-test-result" class="test-result" role="status" aria-live="polite"></p>
         </div>
 
         <div id="openai-panel" class="engine-panel" hidden>
@@ -140,15 +197,15 @@
         <div class="segmented" role="radiogroup" aria-label="Chunk granularity">
           <label>
             <input type="radio" name="granularity" value="short" />
-            <span>Short<small>2–4 words</small></span>
+            <span>Short<small>2-4 units</small></span>
           </label>
           <label>
             <input type="radio" name="granularity" value="standard" />
-            <span>Standard<small>4–7 words</small></span>
+            <span>Standard<small>4-7 units</small></span>
           </label>
           <label>
             <input type="radio" name="granularity" value="long" />
-            <span>Long<small>7–12 words</small></span>
+            <span>Long<small>7-12 units</small></span>
           </label>
         </div>
       </section>
@@ -198,7 +255,7 @@
         <label class="toggle-row">
           <span>
             <strong>Natural rhythm pacing</strong>
-            <small>Add subtle breathing pauses at punctuation and paragraph breaks.</small>
+            <small>Add subtle breathing pauses at clauses, punctuation, and paragraph breaks.</small>
           </span>
           <span class="switch small">
             <input id="natural-pacing" type="checkbox" aria-label="Natural rhythm pacing" />
