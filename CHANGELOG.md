@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-30
+
+### Fixed
+
+- Built-in ONNX decoder (`src/offscreen/decoder.ts`) now allows word boundaries at unspaced em/en dashes (`—`, `–`) while keeping ASCII hyphenated compounds (`mid-training`) indivisible, and counts dash-separated words individually in DP chunk-length calculation.
+- Added anti-orphan protection for inline numbered list markers (`(1)`, `(2)`) in both argmax and DP decoders so markers never detach from their items, plus a moderate structural DP reward for high-confidence breaks before inline list starts.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added

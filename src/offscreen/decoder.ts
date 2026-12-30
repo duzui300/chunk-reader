@@ -47,6 +47,7 @@ interface DpCandidate {
   isSentenceEnd: boolean;
   isDanglingFunc: boolean;
   isMidKatakana: boolean;
+  isListItemStart: boolean;
 }
 
 export const SUPPORTED_LANGS: readonly SupportedLang[] = [
@@ -72,6 +73,9 @@ const AMBIGUOUS_QUOTES = new Set(['"', "'"]);
 const SENTENCE_END_PUNCT = new Set([...'.!?。！？']);
 const TRAILING_CLOSERS = new Set([...')]}\u00bb\u300d\u300f\uff09\u201d\u2019"\'']);
 const CLAUSE_END_PUNCT = new Set([...',.;:!?，。；：！？、']);
+const DASH_SEPARATORS = new Set(['\u2014', '\u2013']);
+const INLINE_LIST_MARKER_RE = /^\(\d{1,2}\)$/;
+const LEADING_LIST_MARKER_RE = /^\(\d{1,2}\)(?:\s|$)/;
 const LEADING_ABBREV_STRIP = /^([([{"'«“]+)/;
 
 const KNOWN_ABBREVS = new Set([
@@ -375,6 +379,14 @@ const APOSTROPHE_PREFIX_RE = /\b([a-zà-ÿ]+)'/gi;
 
 function isSpace(ch: string): boolean {
   return ch.length > 0 && WHITESPACE_RE.test(ch);
+}
+
+function isSpacedBoundary(text: string, idx: number): boolean {
+  if (idx <= 0 || idx >= text.length) return false;
+  if (isSpace(text[idx])) return true;
+  const prevIsDash = DASH_SEPARATORS.has(text[idx - 1]);
+  const nextIsDash = DASH_SEPARATORS.has(text[idx]);
+  return prevIsDash !== nextIsDash;
 }
 
 function isUnicodePunct(ch: string): boolean {
@@ -687,7 +699,12 @@ function isClosingQuoteAt(text: string, idx: number): boolean {
   if (idx === 0 || isSpace(text[idx - 1])) return false;
   const nxt = idx + 1;
   if (nxt >= n) return true;
-  return isSpace(text[nxt]) || CLOSING_PUNCT.has(text[nxt]) || AMBIGUOUS_QUOTES.has(text[nxt]);
+  return (
+    isSpace(text[nxt]) ||
+    CLOSING_PUNCT.has(text[nxt]) ||
+    AMBIGUOUS_QUOTES.has(text[nxt]) ||
+    DASH_SEPARATORS.has(text[nxt])
+  );
 }
 
 function advancePastClosingPunct(text: string, idx: number): number {
@@ -763,6 +780,14 @@ function applyArgmaxPostGuards(
 
       if (isEuSpaced) {
         const words = stripped.split(/\s+/);
+        if (words.length === 1 && INLINE_LIST_MARKER_RE.test(words[0])) {
+          dropIdx = !isFinal ? segI : segI - 1;
+          break;
+        }
+        if (!isFinal && INLINE_LIST_MARKER_RE.test(words[words.length - 1])) {
+          dropIdx = segI;
+          break;
+        }
         if (words.length === 1 && rule.orphanStopwords.has(stripEdgePunct(words[0]).toLowerCase())) {
           if (segI === 0) dropIdx = 0;
           else if (isFinal) dropIdx = segI - 1;
@@ -778,6 +803,14 @@ function applyArgmaxPostGuards(
         }
       } else if (lang === 'ko') {
         const words = stripped.split(/\s+/);
+        if (words.length === 1 && INLINE_LIST_MARKER_RE.test(words[0])) {
+          dropIdx = !isFinal ? segI : segI - 1;
+          break;
+        }
+        if (!isFinal && INLINE_LIST_MARKER_RE.test(words[words.length - 1])) {
+          dropIdx = segI;
+          break;
+        }
         if (words.length === 1 && KO_BOUND_PARTICLES.has(stripEdgePunct(words[0]))) {
           dropIdx = segI > 0 ? segI - 1 : 0;
           break;
@@ -860,7 +893,7 @@ export function decodeTokenPredictionsToBreaks(
     while (idx > 0 && isSpace(text[idx - 1])) idx -= 1;
 
     if (idx <= 0 || idx >= textLen) continue;
-    if (isSpaced && !isSpace(text[idx])) continue;
+    if (isSpaced && !isSpacedBoundary(text, idx)) continue;
     if (isStrandedOpeningPunct(text, idx)) continue;
 
     const prevLevel = byCharIdx.get(idx) ?? 0;
@@ -910,7 +943,7 @@ function snapTokenEndToCandidate(
   while (checkNext < textLen && isSpace(text[checkNext])) checkNext += 1;
   if (checkNext < textLen && CLOSING_PUNCT.has(text[checkNext])) return null;
 
-  if (isSpaced && !isSpace(text[idx])) return null;
+  if (isSpaced && !isSpacedBoundary(text, idx)) return null;
   if (isStrandedOpeningPunct(text, idx)) return null;
 
   return idx;
@@ -918,9 +951,11 @@ function snapTokenEndToCandidate(
 
 function precedingWord(text: string, idx: number): string {
   let end = idx;
-  while (end > 0 && isSpace(text[end - 1])) end -= 1;
+  while (end > 0 && (isSpace(text[end - 1]) || DASH_SEPARATORS.has(text[end - 1]))) end -= 1;
   let start = end;
-  while (start > 0 && !isSpace(text[start - 1])) start -= 1;
+  while (start > 0 && !isSpace(text[start - 1]) && !DASH_SEPARATORS.has(text[start - 1])) {
+    start -= 1;
+  }
   return text.slice(start, end);
 }
 
@@ -936,7 +971,7 @@ function isAsciiAlpha(ch: string): boolean {
 
 function isDpSentenceEnd(text: string, idx: number, isSpaced: boolean): boolean {
   if (!isSentenceTerminal(text, idx)) return false;
-  if (isSpaced) return idx < text.length && isSpace(text[idx]);
+  if (isSpaced) return isSpacedBoundary(text, idx);
   if (
     idx < text.length &&
     text[idx - 1] === '.' &&
@@ -947,32 +982,41 @@ function isDpSentenceEnd(text: string, idx: number, isSpaced: boolean): boolean 
   return true;
 }
 
-function inspectDpCandidate(text: string, idx: number, lang: SupportedLang): [boolean, boolean] {
+function inspectDpCandidate(
+  text: string,
+  idx: number,
+  lang: SupportedLang
+): [boolean, boolean, boolean] {
   const textLen = text.length;
-  if (idx <= 0 || idx >= textLen) return [false, false];
-
-  if (SPACED_LANGS.has(lang) && lang !== 'ko') {
-    const prevChar = text[idx - 1];
-    if (!CLAUSE_END_PUNCT.has(prevChar)) {
-      const rule = LANG_RULES[lang];
-      const lastWord = stripEdgePunct(precedingWord(text, idx)).toLowerCase();
-      if (rule.danglingArticles.has(lastWord)) return [false, false];
-      if (rule.orphanStopwords.has(lastWord)) return [true, true];
-    }
-    return [true, false];
-  }
+  if (idx <= 0 || idx >= textLen) return [false, false, false];
 
   let nextPos = idx;
   while (nextPos < textLen && isSpace(text[nextPos])) nextPos += 1;
-  if (nextPos >= textLen) return [false, false];
+  if (nextPos >= textLen) return [false, false, false];
+
+  if (SPACED_LANGS.has(lang)) {
+    const prevWord = precedingWord(text, idx);
+    if (INLINE_LIST_MARKER_RE.test(prevWord)) return [false, false, false];
+    const isListItemStart = LEADING_LIST_MARKER_RE.test(text.slice(nextPos));
+    if (lang !== 'ko') {
+      const prevChar = text[idx - 1];
+      if (!CLAUSE_END_PUNCT.has(prevChar)) {
+        const rule = LANG_RULES[lang];
+        const lastWord = stripEdgePunct(prevWord).toLowerCase();
+        if (rule.danglingArticles.has(lastWord)) return [false, false, false];
+        if (rule.orphanStopwords.has(lastWord)) return [true, true, isListItemStart];
+      }
+    }
+    return [true, false, isListItemStart];
+  }
 
   if (lang === 'ja') {
     const firstCh = text[nextPos];
-    if (firstCh === 'を') return [false, false];
+    if (firstCh === 'を') return [false, false, false];
     if (JA_BOUND_PARTICLES.has(firstCh)) {
       const prevChar = text[idx - 1];
       if (!JA_CLAUSE_LEAD_BREAKS.has(prevChar) && !JA_BOUND_PARTICLES.has(prevChar)) {
-        return [false, false];
+        return [false, false, false];
       }
     }
   } else if (lang === 'zh') {
@@ -980,12 +1024,12 @@ function inspectDpCandidate(text: string, idx: number, lang: SupportedLang): [bo
     if (ZH_BOUND_PARTICLES.has(firstCh)) {
       const tail = text.slice(nextPos, Math.min(textLen, nextPos + 4));
       if (!startsWithAnyPrefix(tail, ZH_CONTENT_WORD_PREFIXES)) {
-        return [false, false];
+        return [false, false, false];
       }
     }
   }
 
-  return [true, false];
+  return [true, false, false];
 }
 
 function isLegalDpChunk(
@@ -1000,15 +1044,15 @@ function isLegalDpChunk(
   if (isWholeSegment) return true;
   if (isPunctOnly(stripped)) return false;
 
-  if (SPACED_LANGS.has(lang) && lang !== 'ko') {
+  if (SPACED_LANGS.has(lang)) {
     const words = stripped.split(/\s+/);
-    if (words.length === 1) {
-      const cleanWord = stripEdgePunct(words[0]).toLowerCase();
-      if (LANG_RULES[lang].orphanStopwords.has(cleanWord)) return false;
-    }
-  } else if (lang === 'ko') {
-    const words = stripped.split(/\s+/);
-    if (words.length === 1) {
+    if (words.length === 1 && INLINE_LIST_MARKER_RE.test(words[0])) return false;
+    if (lang !== 'ko') {
+      if (words.length === 1) {
+        const cleanWord = stripEdgePunct(words[0]).toLowerCase();
+        if (LANG_RULES[lang].orphanStopwords.has(cleanWord)) return false;
+      }
+    } else if (words.length === 1) {
       const cleanWord = stripEdgePunct(words[0]);
       if (KO_BOUND_PARTICLES.has(cleanWord)) return false;
     }
@@ -1038,7 +1082,7 @@ function buildLengthPrefix(text: string, lang: SupportedLang): Int32Array {
     let acc = 0;
     let inWord = false;
     for (let i = 0; i < n; i += 1) {
-      if (isSpace(text[i])) {
+      if (isSpace(text[i]) || DASH_SEPARATORS.has(text[i])) {
         inWord = false;
       } else if (!inWord) {
         inWord = true;
@@ -1099,6 +1143,7 @@ function solveSegmentDp(
     if (pBreak < profile.lowProbThreshold) cost += profile.lowProbPenalty;
     if (cand.isDanglingFunc) cost += profile.danglingFuncPenalty;
     if (cand.isMidKatakana && pBreak < 0.35) cost += 1.5;
+    if (cand.isListItemStart && pBreak >= 0.25) cost -= 0.65;
     splitCosts[idx + 1] = cost;
   }
 
@@ -1201,12 +1246,13 @@ export function decodeProbsToBreaksDp(
         p2,
         isSentenceEnd: true,
         isDanglingFunc: false,
-        isMidKatakana: false
+        isMidKatakana: false,
+        isListItemStart: false
       });
       continue;
     }
 
-    const [isLegal, isDanglingFunc] = inspectDpCandidate(text, idx, lang);
+    const [isLegal, isDanglingFunc, isListItemStart] = inspectDpCandidate(text, idx, lang);
     if (!isLegal) continue;
 
     const prevCode = text.charCodeAt(idx - 1);
@@ -1224,7 +1270,8 @@ export function decodeProbsToBreaksDp(
       p2,
       isSentenceEnd: false,
       isDanglingFunc,
-      isMidKatakana
+      isMidKatakana,
+      isListItemStart
     });
   }
 

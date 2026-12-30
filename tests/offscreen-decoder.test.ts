@@ -183,6 +183,126 @@ describe('offscreen decoder unit tests (deterministic)', () => {
       [10, 12]
     ]);
   });
+
+  it('allows unspaced em/en dash breaks while forbidding ASCII hyphen mid-word splits', () => {
+    const text =
+      'They appear to express emotions\u2014like frustration when struggling with a ' +
+      'task\u2014despite no explicit mid-training work\u2013review.';
+    const em1 = text.indexOf('\u2014');
+    const em2 = text.indexOf('\u2014', em1 + 1);
+    const hy = text.indexOf('-');
+    const en1 = text.indexOf('\u2013');
+
+    const offsets: Array<[number, number]> = [
+      [0, 4],
+      [5, 11],
+      [12, 14],
+      [15, 22],
+      [23, em1],
+      [em1, em1 + 1],
+      [em1 + 1, em1 + 5],
+      [em1 + 6, em1 + 17],
+      [em1 + 18, em1 + 22],
+      [em1 + 23, em1 + 33],
+      [em1 + 34, em1 + 38],
+      [em1 + 39, em1 + 40],
+      [em1 + 41, em2],
+      [em2, em2 + 1],
+      [em2 + 1, em2 + 8],
+      [em2 + 9, em2 + 11],
+      [em2 + 12, em2 + 20],
+      [em2 + 21, hy],
+      [hy, hy + 1],
+      [hy + 1, hy + 9],
+      [hy + 10, en1],
+      [en1, en1 + 1],
+      [en1 + 1, text.length - 1],
+      [text.length - 1, text.length]
+    ];
+
+    const labels = new Array<number>(offsets.length).fill(0);
+    labels[4] = 1;
+    labels[13] = 2;
+    labels[17] = 1;
+    labels[18] = 1;
+    labels[21] = 1;
+
+    const breaks = decodeTokenPredictionsToBreaks(text, offsets, labels, 'en');
+    expect(breaks).toEqual([
+      { char_idx: em1, level: 1 },
+      { char_idx: em2 + 1, level: 2 },
+      { char_idx: en1 + 1, level: 1 }
+    ]);
+
+    const probs: Array<[number, number, number]> = offsets.map(() => [0.92, 0.05, 0.03]);
+    probs[4] = [0.1, 0.8, 0.1];
+    probs[13] = [0.05, 0.25, 0.7];
+    probs[17] = [0.01, 0.96, 0.03];
+    probs[18] = [0.01, 0.96, 0.03];
+    probs[21] = [0.1, 0.8, 0.1];
+
+    for (const gran of ['short', 'standard', 'long'] as const) {
+      const dpBreaks = decodeProbsToBreaksDp(text, offsets, probs, 'en', gran);
+      expect(dpBreaks.every((b) => b.char_idx !== hy && b.char_idx !== hy + 1)).toBe(true);
+    }
+
+    const dpShort = decodeProbsToBreaksDp(text, offsets, probs, 'en', 'short');
+    expect(dpShort.some((b) => b.char_idx === em1)).toBe(true);
+    expect(dpShort.some((b) => b.char_idx === em2 + 1)).toBe(true);
+
+    const dpLong = decodeProbsToBreaksDp(text, offsets, probs, 'en', 'long');
+    expect(dpLong.some((b) => b.char_idx === em2 + 1)).toBe(true);
+  });
+
+  it('protects inline numbered list markers from orphaning and rewards high-prob list starts in long DP', () => {
+    const text =
+      'Concretely, this careful approach could involve ' +
+      '(1) generating fictional stories describing helpful assistants ' +
+      'and then (2) mixing them into the corpus.';
+    const words = text.split(' ');
+    const offsets: Array<[number, number]> = [];
+    let pos = 0;
+    for (const w of words) {
+      offsets.push([pos, pos + w.length]);
+      pos += w.length + 1;
+    }
+
+    const idxInvolve = words.indexOf('involve');
+    const idxOne = words.indexOf('(1)');
+    const idxAssistants = words.indexOf('assistants');
+    const idxThen = words.indexOf('then');
+    const idxTwo = words.indexOf('(2)');
+
+    const labelsIso = new Array<number>(offsets.length).fill(0);
+    labelsIso[idxInvolve] = 1;
+    labelsIso[idxOne] = 1;
+    labelsIso[idxTwo] = 1;
+    expect(decodeTokenPredictionsToBreaks(text, offsets, labelsIso, 'en')).toEqual([
+      { char_idx: offsets[idxInvolve][1], level: 1 }
+    ]);
+
+    const labelsTrailing = new Array<number>(offsets.length).fill(0);
+    labelsTrailing[idxOne] = 1;
+    expect(decodeTokenPredictionsToBreaks(text, offsets, labelsTrailing, 'en')).toEqual([]);
+
+    const probs: Array<[number, number, number]> = offsets.map(() => [0.94, 0.04, 0.02]);
+    probs[idxInvolve] = [0.04, 0.9, 0.06];
+    probs[idxOne] = [0.01, 0.97, 0.02];
+    probs[idxAssistants] = [0.12, 0.68, 0.2];
+    probs[idxThen] = [0.94, 0.04, 0.02];
+    probs[idxTwo] = [0.01, 0.97, 0.02];
+
+    for (const gran of ['short', 'standard', 'long'] as const) {
+      const dpBreaks = decodeProbsToBreaksDp(text, offsets, probs, 'en', gran);
+      const breakPositions = new Set(dpBreaks.map((b) => b.char_idx));
+      expect(breakPositions.has(offsets[idxOne][1])).toBe(false);
+      expect(breakPositions.has(offsets[idxTwo][1])).toBe(false);
+      expect(breakPositions.has(offsets[idxThen][1])).toBe(false);
+    }
+
+    const dpLong = decodeProbsToBreaksDp(text, offsets, probs, 'en', 'long');
+    expect(dpLong.some((b) => b.char_idx === offsets[idxInvolve][1])).toBe(true);
+  });
 });
 
 const localModelDir = process.env.LOCAL_ONNX_MODEL_DIR;
